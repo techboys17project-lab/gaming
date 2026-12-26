@@ -1,0 +1,216 @@
+import asyncio, json, math, os, random, re, time, uuid
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+COOLDOWN, SHIELD, MAX_HP, MAX_AMMO, RELOAD = 0.25, 2.0, 100, 12, 1.2
+DURATION = int(os.getenv("MATCH_SECONDS", "180"))
+TTL, COLORS = 600, ("cyan", "magenta", "amber", "lime")
+
+_raw_origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8000")
+ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in _raw_origins.split(",") if o.strip()]
+ALLOW_ALL_ORIGINS = "*" in ALLOWED_ORIGINS or not ALLOWED_ORIGINS
+
+def origin_allowed(origin: str | None, host: str | None) -> bool:
+    # Allow requests without an Origin header (CLI health checks, native tests).
+    if not origin or ALLOW_ALL_ORIGINS:
+        return True
+    clean = origin.rstrip("/")
+    if clean in ALLOWED_ORIGINS or clean.startswith(("http://localhost:", "http://127.0.0.1:")):
+        return True
+    # Always allow same-origin WebSockets (e.g. local uvicorn served via ngrok/LAN).
+    return bool(host) and clean.split("://", 1)[-1] == host
+
+class Player:
+    def __init__(s, name, color):
+        s.pub, s.name, s.color, s.ws = uuid.uuid4().hex[:8], name, color, None
+        s.reset()
+    def reset(s):
+        s.hp, s.ammo, s.score = MAX_HP, MAX_AMMO, 0
+        s.last_fire = s.reload_at = s.respawn_at = s.shield = s.shot = 0.0
+
+class Room:
+    def __init__(s, code):
+        s.code, s.players, s.host, s.state, s.mode = code, {}, None, "LOBBY", "coop"
+        s.drones, s.wave, s.next_id, s.ends = [], 0, 0, 0.0
+        s.duration, s.dirty, s.synced, s.idle = DURATION, True, 0.0, time.time()
+
+    def online(s): return [p for p in s.players.values() if p.ws]
+
+    def snapshot(s):
+        now = time.time()
+        return {"type": "state", "code": s.code, "state": s.state, "mode": s.mode, "now": now,
+                "left": max(0, s.ends - now), "wave": s.wave, "drones": s.drones,
+                "host": s.players[s.host].pub if s.host in s.players else None,
+                "players": [{"id": p.pub, "name": p.name, "color": p.color, "hp": p.hp,
+                    "ammo": p.ammo, "score": p.score, "online": bool(p.ws),
+                    "reloading": p.reload_at > 0, "shield": p.shield > now} for p in s.players.values()]}
+
+    async def send(s, p, msg):
+        with suppress(Exception):
+            await asyncio.wait_for(p.ws.send_text(json.dumps(msg, separators=(",", ":"))), 1)
+
+    async def broadcast(s):
+        s.dirty, s.synced = False, time.time()
+        msg = s.snapshot()
+        await asyncio.gather(*(s.send(p, msg) for p in s.online()))
+
+    def start(s, mode, duration):
+        s.mode = mode if mode in ("coop", "pvp") else "coop"
+        s.duration = min(600, max(30, duration))
+        s.players = {k: p for k, p in s.players.items() if p.ws}
+        for p in s.players.values(): p.reset()
+        s.state, s.ends, s.wave, s.drones = "COUNTDOWN", time.time() + 3, 0, []
+
+    def spawn_wave(s):
+        s.wave += 1
+        for _ in range(min(12, 2 + s.wave + len(s.online()))):
+            s.next_id += 1
+            s.drones.append({"id": s.next_id, "yaw": random.uniform(-70, 70) if s.wave < 3 else random.uniform(-180, 180),
+                "pitch": random.uniform(-8, 22), "hp": 1 + (s.wave - 1) // 3,
+                "ph": random.uniform(0, math.tau), "zap": time.time() + random.uniform(5, 10)})
+
+    def damage(s, p, amount):
+        p.hp = max(0, p.hp - amount)
+        if not p.hp: p.respawn_at = time.time() + 3
+        s.dirty = True
+
+    async def tick(s):
+        now = time.time()
+        if s.state == "COUNTDOWN" and now >= s.ends:
+            s.state, s.ends, s.dirty = "PLAYING", now + s.duration, True
+            if s.mode == "coop": s.spawn_wave()
+        if s.state == "PLAYING":
+            if now >= s.ends:
+                s.state, s.drones, s.dirty = "RESULTS", [], True
+            else:
+                for p in s.players.values():
+                    if p.reload_at and now >= p.reload_at:
+                        p.ammo, p.reload_at, s.dirty = MAX_AMMO, 0, True
+                    if p.respawn_at and now >= p.respawn_at:
+                        p.hp, p.ammo, p.respawn_at, p.reload_at = MAX_HP, MAX_AMMO, 0, 0
+                        p.shield, s.dirty = now + SHIELD, True
+                if s.mode == "coop":
+                    for d in s.drones:
+                        if now >= d["zap"]:
+                            d["zap"] = now + max(4, 10 - s.wave * 0.5) + random.random() * 3
+                            targets = [p for p in s.online() if p.hp and p.shield <= now]
+                            if targets:
+                                t = random.choice(targets)
+                                s.damage(t, 8)
+                                await s.send(t, {"type": "damaged"})
+                    if not s.drones: s.spawn_wave(); s.dirty = True
+        if s.dirty or (s.state in ("COUNTDOWN", "PLAYING") and now - s.synced >= 1):
+            await s.broadcast()
+
+    async def handle(s, pid, p, m):
+        a, now = m.get("type"), time.time()
+        alive = s.state == "PLAYING" and p.hp > 0
+        if a == "ping":
+            await s.send(p, {"type": "pong"})
+        elif a == "join" and s.state == "LOBBY" and m.get("color") in COLORS:
+            p.color, s.dirty = m["color"], True
+        elif a == "start_match" and ((s.state == "LOBBY" and pid == s.host) or s.state == "RESULTS"):
+            s.start(m.get("mode", s.mode), int(m.get("duration", s.duration))); s.dirty = True
+        elif a == "fire" and alive:
+            if p.ammo > 0 and not p.reload_at and now - p.last_fire >= COOLDOWN:
+                p.ammo -= 1; p.last_fire = p.shot = now
+            s.dirty = True
+        elif a == "reload" and alive and p.ammo < MAX_AMMO and not p.reload_at:
+            p.reload_at, s.dirty = now + RELOAD, True
+        elif a == "drone_kill" and alive and s.mode == "coop" and now - p.shot < 0.5:
+            d = next((d for d in s.drones if d["id"] == m.get("drone")), None)
+            if d:
+                p.shot = 0; d["hp"] -= 1; p.score += 10; s.dirty = True
+                if d["hp"] <= 0:
+                    s.drones.remove(d); p.score += 90
+                await s.send(p, {"type": "hit"})
+        elif a == "hit_claim" and alive and s.mode == "pvp" and now - p.shot < 0.5:
+            targets = [t for t in s.online() if t is not p and t.color == m.get("color") != p.color
+                       and t.hp and t.shield <= now]
+            if targets:
+                t = min(targets, key=lambda x: x.hp)
+                p.shot = 0; s.damage(t, 20); p.score += 20 if t.hp else 120
+                await s.send(p, {"type": "hit"}); await s.send(t, {"type": "damaged"})
+
+class RoomManager:
+    def __init__(s): s.rooms = {}
+    async def run(s):
+        while True:
+            for code, r in list(s.rooms.items()):
+                try:
+                    if r.online(): r.idle = time.time()
+                    elif time.time() - r.idle > TTL:
+                        del s.rooms[code]; continue
+                    await r.tick()
+                except Exception as e:
+                    print("tick error", code, e)
+            await asyncio.sleep(0.1)
+
+manager = RoomManager()
+
+@asynccontextmanager
+async def lifespan(app):
+    task = asyncio.create_task(manager.run())
+    yield
+    task.cancel()
+
+app = FastAPI(lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"] if ALLOW_ALL_ORIGINS else ALLOWED_ORIGINS,
+    allow_credentials=not ALLOW_ALL_ORIGINS,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+@app.get("/health")
+def health(): return {"ok": True, "rooms": len(manager.rooms)}
+
+@app.websocket("/ws/{room_code}")
+async def ws_endpoint(ws: WebSocket, room_code: str, player_id: str = "", name: str = "Player", color: str = "cyan"):
+    code = room_code.upper()
+    if not origin_allowed(ws.headers.get("origin"), ws.headers.get("host")):
+        await ws.accept()
+        return await ws.close(4003)
+    await ws.accept()
+    if not re.fullmatch("[A-Z]{4}", code) or not 8 <= len(player_id) <= 64:
+        return await ws.close(4000)
+    room = manager.rooms.setdefault(code, Room(code))
+    p = room.players.get(player_id)
+    if not p:
+        if len(room.players) >= 16: return await ws.close(4001)
+        p = room.players[player_id] = Player(name.strip()[:16] or "Player", color if color in COLORS else "cyan")
+    old, p.ws = p.ws, ws
+    if old:
+        with suppress(Exception): await old.close(4002)
+    if room.host not in room.players or not room.players[room.host].ws:
+        room.host = player_id
+    await room.send(p, {"type": "welcome", "you": p.pub})
+    await room.broadcast()
+    try:
+        while True:
+            try:
+                m = json.loads(await ws.receive_text())
+                await room.handle(player_id, p, m)
+                if room.dirty: await room.broadcast()
+            except (ValueError, TypeError, AttributeError):
+                continue
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        if p.ws is ws:
+            p.ws, room.dirty, room.idle = None, True, time.time()
+            if room.host == player_id:
+                room.host = next((k for k, v in room.players.items() if v.ws), player_id)
+
+dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if dist.exists():
+    app.mount("/", StaticFiles(directory=dist, html=True), name="static")
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("backend.main:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")))

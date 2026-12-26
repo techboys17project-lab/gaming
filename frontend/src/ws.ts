@@ -1,0 +1,67 @@
+function buildWsUrl(code: string, query: string): string {
+  const raw = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
+  if (raw) {
+    let base = raw.replace(/\/+$/, "").replace(/\/ws$/i, "");
+    if (base.startsWith("https://")) base = "wss://" + base.slice(8);
+    else if (base.startsWith("http://")) base = "ws://" + base.slice(7);
+    else if (!base.startsWith("wss://") && !base.startsWith("ws://")) {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      base = `${proto}://${base}`;
+    }
+    return `${base}/ws/${code}?${query}`;
+  }
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  return `${proto}://${window.location.host}/ws/${code}?${query}`;
+}
+
+export class Net {
+  private ws?: WebSocket;
+  private ping?: number;
+  private timer?: number;
+  private tries = 0;
+  private closed = false;
+
+  constructor(
+    private code: string,
+    private query: () => string,
+    private onMsg: (m: any) => void,
+    private onStatus: (s: string) => void
+  ) {
+    this.connect();
+  }
+
+  private connect() {
+    const ws = (this.ws = new WebSocket(buildWsUrl(this.code, this.query())));
+    ws.onopen = () => {
+      this.tries = 0;
+      this.onStatus("");
+      this.ping = window.setInterval(() => this.send({ type: "ping" }), 15000);
+    };
+    ws.onmessage = e => this.onMsg(JSON.parse(e.data));
+    ws.onclose = e => {
+      clearInterval(this.ping);
+      if (this.closed) return;
+      if (e.code >= 4000) {
+        return this.onStatus(
+          e.code === 4001 ? "Room is full."
+            : e.code === 4002 ? "Opened in another tab."
+              : e.code === 4003 ? "Origin not allowed."
+                : "Invalid room."
+        );
+      }
+      this.onStatus(this.tries === 0 ? "Waking server…" : "Reconnecting…");
+      this.timer = window.setTimeout(() => this.connect(), Math.min(8000, 500 * 2 ** this.tries++));
+    };
+  }
+
+  send(m: object) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(m));
+  }
+
+  close() {
+    this.closed = true;
+    clearTimeout(this.timer);
+    clearInterval(this.ping);
+    this.ws?.close();
+  }
+}

@@ -1,0 +1,384 @@
+import { useRef } from "react";
+import { BtnPos, ControlId, HEX, HudSettings, Player, State, Weapon } from "../types";
+
+interface Props {
+  state: State;
+  me: Player;
+  ads: boolean;
+  editing: boolean;
+  weapon: Weapon;
+  settings: HudSettings;
+  onSelectWeapon(w: Weapon): void;
+  onFireDown(): void;
+  onFireUp(): void;
+  onAdsDown(): void;
+  onAdsUp(): void;
+  onReload(): void;
+  onRecenter(): void;
+  onOpenSettings(): void;
+  onMoveControl(id: ControlId, pos: BtnPos): void;
+  onResetLayout(): void;
+  onDoneEditing(): void;
+}
+
+const BulletIcon = ({ className = "h-8 w-8" }: { className?: string }) => (
+  <svg viewBox="0 0 36 36" fill="currentColor" className={className} aria-hidden="true">
+    <path d="M9 28v-9c0-5 2.5-9.5 3.5-11 1 1.5 3.5 6 3.5 11v9H9Zm11 0v-11c0-4.5 2-8.5 3-10 1 1.5 3 5.5 3 10v11h-6Z" opacity=".95" />
+    <rect x="8.5" y="29" width="8" height="2.5" rx="1" />
+    <rect x="19.5" y="29" width="7" height="2.5" rx="1" />
+  </svg>
+);
+
+const ScopeIcon = ({ className = "h-7 w-7" }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+    <circle cx="12" cy="12" r="7" />
+    <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+    <path d="M12 2v4M12 18v4M2 12h4M18 12h4" strokeLinecap="round" />
+  </svg>
+);
+
+const ReloadIcon = ({ className = "h-6 w-6" }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className={className} aria-hidden="true">
+    <path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M20 3.5v5h-5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+const GearIcon = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-5 w-5" aria-hidden="true">
+    <circle cx="12" cy="12" r="3.2" />
+    <path
+      d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+const RecenterIcon = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" className="h-5 w-5" aria-hidden="true">
+    <circle cx="12" cy="12" r="5" />
+    <path d="M12 2v3M12 19v3M2 12h3M19 12h3" strokeLinecap="round" />
+    <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export default function HUD(p: Props) {
+  const { state, me, settings, editing } = p;
+  const t = Math.ceil(state.left);
+  const dragging = useRef<ControlId | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const posStyle = (id: ControlId) => ({
+    left: `${settings.layout[id].x}%`,
+    top: `${settings.layout[id].y}%`,
+    transform: "translate(-50%, -50%)",
+  });
+
+  const startDrag = (id: ControlId) => (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragging.current = id;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onDrag = (id: ControlId) => (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!editing || dragging.current !== id || !rootRef.current) return;
+    e.stopPropagation();
+    const r = rootRef.current.getBoundingClientRect();
+    const x = Math.min(93, Math.max(7, ((e.clientX - r.left) / r.width) * 100));
+    const y = Math.min(92, Math.max(12, ((e.clientY - r.top) / r.height) * 100));
+    p.onMoveControl(id, { x, y });
+  };
+
+  const endDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!editing) return;
+    e.stopPropagation();
+    dragging.current = null;
+  };
+
+  const hpPct = Math.max(0, Math.min(100, me.hp));
+  const lowHp = hpPct > 0 && hpPct <= 30;
+  const teamColor = HEX[me.color];
+
+  return (
+    <div ref={rootRef} className={`pointer-events-none absolute inset-0 overflow-hidden ${lowHp ? "low-hp" : ""}`}>
+      {/* Top tactical bar */}
+      <div className="safe absolute inset-x-0 top-0 flex items-start justify-between gap-2">
+        {/* Player HP */}
+        <div className="tac-pill min-w-[126px] max-w-[168px] overflow-hidden px-2.5 py-1.5">
+          <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-black tracking-wide">
+            <span className="truncate" style={{ color: teamColor }}>
+              {me.name}
+            </span>
+            <span className="font-mono text-white">
+              {me.shield ? "SHD" : `${hpPct}`}
+            </span>
+          </div>
+          <div className="h-2 overflow-hidden rounded-full bg-slate-800/90">
+            <div
+              className="h-full rounded-full transition-all duration-150"
+              style={{
+                width: `${hpPct}%`,
+                background: me.shield ? "#38bdf8" : lowHp ? "#fb7185" : teamColor,
+                boxShadow: lowHp ? "0 0 10px #fb7185" : undefined,
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Center Match Timer + Mode/Wave */}
+        <div className="tac-pill flex items-center gap-2 px-3 py-1.5 text-center">
+          <span className="font-mono text-lg font-black leading-none text-white">
+            {Math.floor(t / 60)}:{String(t % 60).padStart(2, "0")}
+          </span>
+          <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-300">
+            {state.mode === "coop" ? `W${state.wave}` : "PvP"}
+          </span>
+        </div>
+
+        {/* Score + Recenter + Settings */}
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <div className="tac-pill px-2.5 py-1 text-right">
+            <div className="text-[9px] font-bold uppercase tracking-widest text-slate-400">Pts</div>
+            <div className="font-mono text-base font-black leading-none text-amber-300">{me.score}</div>
+          </div>
+          <button
+            onPointerDown={e => { e.stopPropagation(); p.onRecenter(); }}
+            aria-label="Recenter aim"
+            title="Recenter aim"
+            className="tac-btn h-10 w-10 border border-slate-400/30 bg-slate-950/60 text-slate-100 hover:border-cyan-400/60 hover:text-cyan-300"
+          >
+            <RecenterIcon />
+          </button>
+          <button
+            onPointerDown={e => { e.stopPropagation(); p.onOpenSettings(); }}
+            aria-label="Open settings"
+            title="Settings"
+            className="tac-btn h-10 w-10 border border-slate-400/30 bg-slate-950/60 text-slate-100 hover:border-amber-400/60 hover:text-amber-300"
+          >
+            <GearIcon />
+          </button>
+        </div>
+      </div>
+
+      {/* Layout editor banner */}
+      {editing && (
+        <div className="pointer-events-auto fixed left-1/2 top-16 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/70 bg-slate-950/85 px-3 py-1.5 shadow-xl backdrop-blur">
+          <span className="text-xs font-bold text-amber-200">Drag buttons</span>
+          <button
+            onPointerDown={e => { e.stopPropagation(); p.onResetLayout(); }}
+            className="rounded-full border border-slate-600 px-2.5 py-1 text-[11px] font-bold text-slate-200"
+          >
+            Reset
+          </button>
+          <button
+            onPointerDown={e => { e.stopPropagation(); p.onDoneEditing(); }}
+            className="rounded-full bg-amber-400 px-3 py-1 text-[11px] font-black text-slate-950"
+          >
+            Done
+          </button>
+        </div>
+      )}
+
+      {/* ADS active pill */}
+      {!editing && p.ads && (
+        <div className="pointer-events-none absolute left-1/2 top-16 -translate-x-1/2 rounded-full border border-cyan-400/50 bg-cyan-950/50 px-2.5 py-0.5 text-[10px] font-black tracking-widest text-cyan-200">
+          {p.weapon === "sniper" ? "SCOPE 3.0×" : "ADS 1.5×"}
+        </div>
+      )}
+
+      {/* Right-thumb FIRE button (PUBG style) */}
+      <button
+        style={posStyle("fire")}
+        disabled={!editing && !me.hp}
+        onPointerDown={
+          editing
+            ? startDrag("fire")
+            : e => {
+                e.preventDefault();
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                p.onFireDown();
+              }
+        }
+        onPointerMove={onDrag("fire")}
+        onPointerUp={editing ? endDrag : e => { e.stopPropagation(); p.onFireUp(); }}
+        onPointerCancel={editing ? endDrag : () => p.onFireUp()}
+        aria-label="Fire"
+        className={`tac-btn pointer-events-auto absolute h-24 w-24 border-2 ${
+          editing
+            ? "edit-ring bg-amber-400/20 text-amber-200"
+            : "border-amber-300/80 bg-slate-950/45 text-amber-200 shadow-[0_0_28px_rgba(251,191,36,0.28)] active:border-amber-200 active:bg-amber-400/35 active:shadow-[0_0_40px_rgba(251,191,36,0.55)]"
+        }`}
+      >
+        <div className="flex flex-col items-center">
+          <BulletIcon className="h-10 w-10" />
+          <span className="-mt-1 text-[9px] font-black tracking-widest opacity-85">FIRE</span>
+        </div>
+      </button>
+
+      {/* Optional Left-side FIRE button (PUBG dual-trigger style) */}
+      {(settings.leftFire || editing) && (
+        <button
+          style={{ ...posStyle("fireLeft"), opacity: settings.leftFire ? 1 : 0.4 }}
+          disabled={!editing && !me.hp}
+          onPointerDown={
+            editing
+              ? startDrag("fireLeft")
+              : e => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  p.onFireDown();
+                }
+          }
+          onPointerMove={onDrag("fireLeft")}
+          onPointerUp={editing ? endDrag : e => { e.stopPropagation(); p.onFireUp(); }}
+          onPointerCancel={editing ? endDrag : () => p.onFireUp()}
+          aria-label="Left fire"
+          className={`tac-btn pointer-events-auto absolute h-[74px] w-[74px] border-2 ${
+            editing
+              ? "edit-ring bg-amber-400/15 text-amber-200"
+              : "border-slate-200/55 bg-slate-950/38 text-slate-100 active:border-amber-300 active:bg-amber-400/30"
+          }`}
+        >
+          <div className="flex flex-col items-center">
+            <BulletIcon className="h-8 w-8" />
+            {editing && <span className="-mt-1 text-[8px] font-black">L-FIRE</span>}
+          </div>
+        </button>
+      )}
+
+      {/* AIM / ADS Scope button */}
+      <button
+        style={posStyle("ads")}
+        disabled={!editing && !me.hp}
+        onPointerDown={
+          editing
+            ? startDrag("ads")
+            : e => {
+                e.preventDefault();
+                e.stopPropagation();
+                p.onAdsDown();
+              }
+        }
+        onPointerMove={onDrag("ads")}
+        onPointerUp={editing ? endDrag : e => { e.stopPropagation(); p.onAdsUp(); }}
+        onPointerCancel={editing ? endDrag : () => p.onAdsUp()}
+        aria-label="Aim scope"
+        aria-pressed={p.ads}
+        className={`tac-btn pointer-events-auto absolute h-16 w-16 border-2 ${
+          editing
+            ? "edit-ring bg-cyan-400/15 text-cyan-200"
+            : p.ads
+              ? "border-cyan-300 bg-cyan-400/30 text-cyan-100 shadow-[0_0_24px_rgba(34,211,238,0.45)]"
+              : "border-slate-200/55 bg-slate-950/42 text-slate-100"
+        }`}
+      >
+        <div className="flex flex-col items-center">
+          <ScopeIcon className="h-6 w-6" />
+          <span className="mt-0.5 text-[8px] font-black tracking-widest">AIM</span>
+        </div>
+      </button>
+
+      {/* RELOAD button */}
+      <button
+        style={posStyle("reload")}
+        disabled={!editing && !me.hp}
+        onPointerDown={
+          editing
+            ? startDrag("reload")
+            : e => {
+                e.preventDefault();
+                e.stopPropagation();
+                p.onReload();
+              }
+        }
+        onPointerMove={onDrag("reload")}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        aria-label="Reload"
+        className={`tac-btn pointer-events-auto absolute h-14 w-14 border-2 ${
+          editing
+            ? "edit-ring bg-slate-800/60 text-amber-200"
+            : me.reloading
+              ? "border-cyan-300/80 bg-cyan-950/55 text-cyan-200"
+              : me.ammo === 0
+                ? "border-rose-400/90 bg-rose-950/55 text-rose-200"
+                : "border-slate-200/45 bg-slate-950/42 text-slate-100"
+        }`}
+      >
+        <div className={me.reloading ? "animate-spin" : ""}>
+          <ReloadIcon className="h-6 w-6" />
+        </div>
+        {!editing && (
+          <span className="absolute -bottom-1 -right-1 rounded-full border border-slate-700 bg-slate-950 px-1.5 text-[9px] font-black text-amber-300">
+            {me.ammo}
+          </span>
+        )}
+      </button>
+
+      {/* Bottom-center Weapon Switch + Ammo pip bar */}
+      <div className="safe pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-1.5">
+        <div className="tac-pill flex flex-col items-center gap-1 px-3.5 py-1.5">
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-black uppercase tracking-widest text-cyan-300">
+              {p.weapon}
+            </span>
+            <span className={`font-mono text-base font-black leading-none ${me.ammo <= 3 ? "text-rose-400" : "text-white"}`}>
+              {me.reloading ? "RELOAD" : me.ammo}
+            </span>
+            {!me.reloading && <span className="font-mono text-[11px] font-bold text-slate-400">/ 12</span>}
+          </div>
+          <div className="flex gap-1">
+            {Array.from({ length: 12 }, (_, i) => (
+              <span
+                key={i}
+                className={`h-2 w-1.5 rounded-[2px] transition-colors ${
+                  me.reloading
+                    ? "animate-pulse bg-cyan-400/50"
+                    : i < me.ammo
+                      ? me.ammo <= 3
+                        ? "bg-rose-400"
+                        : "bg-amber-300"
+                      : "bg-slate-700/80"
+                }`}
+              />
+            ))}
+          </div>
+        </div>
+        {!editing && (
+          <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-slate-400/25 bg-slate-950/65 p-1 backdrop-blur-md">
+            {(["pistol", "sniper"] as Weapon[]).map((w, idx) => (
+              <button
+                key={w}
+                onPointerDown={e => { e.preventDefault(); e.stopPropagation(); p.onSelectWeapon(w); }}
+                className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-black uppercase tracking-wider transition ${
+                  p.weapon === w
+                    ? "bg-amber-400 text-slate-950 shadow-[0_0_12px_rgba(251,191,36,0.45)]"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                <span className="hidden text-[9px] opacity-65 md:inline">{idx + 1}</span>
+                {w === "pistol" ? (
+                  <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5" aria-hidden="true">
+                    <path d="M2 7h19v4h-4l-1 2h-3l1 6h-4l-1-6H5v-2H2V7Z" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-4" aria-hidden="true">
+                    <path d="M1 11h15V9h5v1h2v2h-2v1h-5v-1H8l-2 4H3l2-4H1v-1Zm7-4h6v1.5H8V7Z" />
+                  </svg>
+                )}
+                {w}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="hidden text-[10px] font-semibold tracking-wide text-slate-300/70 md:block">
+          1/2/Q Switch · RMB/Shift Scope · Space Fire · R Reload
+        </div>
+      </div>
+    </div>
+  );
+}

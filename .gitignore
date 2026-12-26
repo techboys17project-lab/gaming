@@ -1,0 +1,20 @@
+# Node / frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+frontend/.env.*.local
+
+# Python / backend
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environment & OS files
+.env
+.env.local
+*.log
+.DS_Store
+Thumbs.db
