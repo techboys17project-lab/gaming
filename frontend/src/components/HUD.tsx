@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { BtnPos, ControlId, HEX, HudSettings, Player, State, Weapon } from "../types";
+import { BtnPos, ControlId, HEX, HitZone, HudSettings, Player, State, Weapon } from "../types";
 
 interface Props {
   state: State;
@@ -7,8 +7,12 @@ interface Props {
   ads: boolean;
   editing: boolean;
   weapon: Weapon;
+  lockedTarget: Player | null;
+  targetCount: number;
+  reticleZone: HitZone;
   settings: HudSettings;
   onSelectWeapon(w: Weapon): void;
+  onCycleTarget(): void;
   onFireDown(): void;
   onFireUp(): void;
   onAdsDown(): void;
@@ -181,10 +185,37 @@ export default function HUD(p: Props) {
         </div>
       )}
 
-      {/* ADS active pill */}
-      {!editing && p.ads && (
-        <div className="pointer-events-none absolute left-1/2 top-16 -translate-x-1/2 rounded-full border border-cyan-400/50 bg-cyan-950/50 px-2.5 py-0.5 text-[10px] font-black tracking-widest text-cyan-200">
-          {p.weapon === "sniper" ? "SCOPE 3.0×" : "ADS 1.5×"}
+      {/* ADS active pill + PvP Locked Target badge */}
+      {!editing && (p.ads || (state.mode === "pvp" && p.lockedTarget)) && (
+        <div className="pointer-events-auto absolute left-1/2 top-16 flex -translate-x-1/2 items-center gap-1.5">
+          {p.ads && (
+            <div className="pointer-events-none rounded-full border border-cyan-400/50 bg-cyan-950/50 px-2.5 py-0.5 text-[10px] font-black tracking-widest text-cyan-200">
+              {p.weapon === "sniper" ? "SCOPE 3.0×" : "ADS 1.5×"}
+            </div>
+          )}
+          {state.mode === "pvp" && p.lockedTarget && (
+            <button
+              onPointerDown={e => { e.preventDefault(); e.stopPropagation(); p.onCycleTarget(); }}
+              title="Tap to cycle target (Tab / T)"
+              className="flex items-center gap-1.5 rounded-full border bg-slate-950/75 px-2.5 py-0.5 text-[11px] font-bold backdrop-blur-md"
+              style={{ borderColor: HEX[p.lockedTarget.color] }}
+            >
+              <span
+                className="h-2.5 w-2.5 rounded-full"
+                style={{ background: HEX[p.lockedTarget.color], boxShadow: `0 0 8px ${HEX[p.lockedTarget.color]}` }}
+              />
+              <span className="max-w-[90px] truncate text-white">{p.lockedTarget.name}</span>
+              <span className="font-mono text-[10px] text-slate-300">{p.lockedTarget.hp}</span>
+              <span
+                className={`rounded px-1 text-[9px] font-black uppercase ${
+                  p.reticleZone === "head" ? "bg-rose-500/30 text-rose-200" : "bg-amber-400/20 text-amber-200"
+                }`}
+              >
+                {p.reticleZone}
+              </span>
+              {p.targetCount > 1 && <span className="text-[10px] text-cyan-300">⟳</span>}
+            </button>
+          )}
         </div>
       )}
 

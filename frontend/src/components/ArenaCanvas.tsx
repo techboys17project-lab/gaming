@@ -18,25 +18,35 @@ interface PlayerTarget { id: string; x: number; bodyY: number; bodyW: number; bo
 const wrap = (d: number) => ((((d + 180) % 360) + 360) % 360) - 180;
 const HUES: Record<Color, [number, number]> = { cyan: [170, 205], magenta: [280, 335], amber: [28, 55], lime: [70, 140] };
 
-// Returns the enemy color that dominates the pixels under the crosshair, if any.
-function sample(video: HTMLVideoElement, c: HTMLCanvasElement, own: Color, zoom: number): Color | null {
+// Local camera/vision helper: ONLY estimates whether a bright colored silhouette sits
+// in the upper ("head") or center ("body") reticle band. Never invents a player_id.
+function sampleZone(video: HTMLVideoElement, c: HTMLCanvasElement, own: Color, zoom: number): HitZone | null {
   if (!video.videoWidth) return null;
   const g = c.getContext("2d", { willReadFrequently: true })!;
-  c.width = c.height = 32;
-  const s = (video.videoWidth * 0.06) / zoom;
-  g.drawImage(video, (video.videoWidth - s) / 2, (video.videoHeight - s) / 2, s, s, 0, 0, 32, 32);
-  const data = g.getImageData(0, 0, 32, 32).data;
-  const hits: Partial<Record<Color, number>> = {};
-  for (let i = 0; i < data.length; i += 4) {
-    const r = data[i], gr = data[i + 1], b = data[i + 2];
-    const max = Math.max(r, gr, b), d = max - Math.min(r, gr, b);
-    if (max < 100 || d / max < 0.5) continue;
-    const h = 60 * (max === r ? ((gr - b) / d + 6) % 6 : max === gr ? (b - r) / d + 2 : (r - gr) / d + 4);
-    const col = (Object.keys(HUES) as Color[]).find(k => h >= HUES[k][0] && h <= HUES[k][1]);
-    if (col && col !== own) hits[col] = (hits[col] || 0) + 1;
+  c.width = 32;
+  c.height = 48;
+  const sw = (video.videoWidth * 0.08) / zoom;
+  const sh = sw * 1.5;
+  g.drawImage(video, (video.videoWidth - sw) / 2, (video.videoHeight - sh) / 2, sw, sh, 0, 0, 32, 48);
+  const data = g.getImageData(0, 0, 32, 48).data;
+  let headHits = 0;
+  let bodyHits = 0;
+  for (let y = 0; y < 48; y++) {
+    for (let x = 0; x < 32; x++) {
+      const i = (y * 32 + x) * 4;
+      const r = data[i], gr = data[i + 1], b = data[i + 2];
+      const max = Math.max(r, gr, b), d = max - Math.min(r, gr, b);
+      if (max < 100 || d / max < 0.5) continue;
+      const h = 60 * (max === r ? ((gr - b) / d + 6) % 6 : max === gr ? (b - r) / d + 2 : (r - gr) / d + 4);
+      const col = (Object.keys(HUES) as Color[]).find(k => h >= HUES[k][0] && h <= HUES[k][1]);
+      if (!col || col === own) continue;
+      if (y < 18) headHits++;
+      else bodyHits++;
+    }
   }
-  const best = Object.entries(hits).sort((a, b) => b[1] - a[1])[0];
-  return best && best[1] > 180 ? (best[0] as Color) : null;
+  if (headHits > 110 && headHits >= bodyHits * 0.7) return "head";
+  if (bodyHits > 150) return "body";
+  return null;
 }
 
 export default function ArenaCanvas(props: Props) {
@@ -53,6 +63,15 @@ export default function ArenaCanvas(props: Props) {
   const [editing, setEditing] = useState(false);
   const [ads, setAds] = useState(false);
   const [weapon, setWeapon] = useState<Weapon>("pistol");
+  const [lockedId, setLockedId] = useState<string>("");
+  const [reticleZone, setReticleZone] = useState<HitZone>("body");
+
+  const opponents = props.state.players.filter(p => p.id !== props.me.id && p.online && p.hp > 0);
+  const fallbackCandidates = opponents.length ? opponents : props.state.players.filter(p => p.id !== props.me.id);
+  const lockedTarget =
+    props.state.mode === "pvp"
+      ? fallbackCandidates.find(p => p.id === lockedId) ?? fallbackCandidates[0] ?? null
+      : null;
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -60,6 +79,10 @@ export default function ArenaCanvas(props: Props) {
   adsRef.current = ads;
   const weaponRef = useRef<Weapon>("pistol");
   weaponRef.current = weapon;
+  const lockedTargetRef = useRef<Player | null>(null);
+  lockedTargetRef.current = lockedTarget;
+  const zoneRef = useRef<HitZone>("body");
+  const lastZoneCheck = useRef(0);
   const zoomCur = useRef(1);
   const holdTimer = useRef<number | null>(null);
   const modalRef = useRef(false);
@@ -202,12 +225,13 @@ export default function ArenaCanvas(props: Props) {
           fx.current.playerTargets.push({ id: pl.id, x, bodyY, bodyW, bodyH, headY, headR, shield: pl.shield });
 
           const col = HEX[pl.color];
+          const isLocked = lockedTargetRef.current?.id === pl.id;
           g.save();
           g.strokeStyle = pl.shield ? "#38bdf8" : col;
-          g.fillStyle = "rgba(2,6,23,0.42)";
+          g.fillStyle = isLocked ? "rgba(15,23,42,0.52)" : "rgba(2,6,23,0.42)";
           g.shadowColor = g.strokeStyle;
-          g.shadowBlur = 12;
-          g.lineWidth = 2.5;
+          g.shadowBlur = isLocked ? 18 : 12;
+          g.lineWidth = isLocked ? 3.5 : 2.5;
           // Body hitbox
           g.beginPath();
           g.roundRect(x - bodyW / 2, bodyY - bodyH / 2, bodyW, bodyH, unit * 0.22);
@@ -239,6 +263,24 @@ export default function ArenaCanvas(props: Props) {
       if (near && !hasVisible) {
         g.fillStyle = "#fbbf24"; g.font = "bold 16px system-ui"; g.textAlign = "center";
         g.fillText(near.dy < 0 ? `◀ ${near.label}` : `${near.label} ▶`, near.dy < 0 ? 72 : w - 72, cy);
+      }
+
+      // Periodically update local reticle zone indicator (projected hitbox first, vision fallback).
+      if (state.mode === "pvp" && now - lastZoneCheck.current > 120) {
+        lastZoneCheck.current = now;
+        let nextZone: HitZone | null = null;
+        for (const pt of fx.current.playerTargets) {
+          if (Math.hypot(cx - pt.x, cy - pt.headY) <= pt.headR) { nextZone = "head"; break; }
+          if (Math.abs(cx - pt.x) <= pt.bodyW / 2 && Math.abs(cy - pt.bodyY) <= pt.bodyH / 2) { nextZone = "body"; break; }
+        }
+        if (!nextZone && video.current) {
+          nextZone = sampleZone(video.current, off.current, me.color, zoomCur.current);
+        }
+        const resolved: HitZone = nextZone ?? "body";
+        if (resolved !== zoneRef.current) {
+          zoneRef.current = resolved;
+          setReticleZone(resolved);
+        }
       }
 
       // Bullet tracers & sniper vapor trails (replaces old sci-fi lasers!)
@@ -424,6 +466,16 @@ export default function ArenaCanvas(props: Props) {
     sfx.switchWeapon();
   };
 
+  const cycleTarget = () => {
+    const { state, me } = live.current;
+    const alive = state.players.filter(p => p.id !== me.id && p.online && p.hp > 0);
+    const list = alive.length ? alive : state.players.filter(p => p.id !== me.id);
+    if (!list.length) return;
+    const idx = list.findIndex(p => p.id === lockedTargetRef.current?.id);
+    const next = list[(idx + 1) % list.length];
+    setLockedId(next.id);
+  };
+
   const reload = () => {
     const { me, send, state } = live.current;
     if (state.state !== "PLAYING" || me.reloading || fx.current.ammo >= 12) return;
@@ -484,13 +536,14 @@ export default function ArenaCanvas(props: Props) {
     if (shellDelay) window.setTimeout(spawnShell, shellDelay);
     else spawnShell();
 
-    send({ type: "fire", weapon: wep });
     if (state.mode === "coop") {
+      send({ type: "fire", weapon: wep });
       const d = fx.current.targets.find(d => Math.abs(d.x - cx) < d.r && Math.abs(d.y - cy) < d.r * 0.7);
       if (d) send({ type: "drone_kill", drone: d.id });
     } else {
       let targetId: string | undefined;
-      let zone: HitZone = "body";
+      let zone: HitZone = zoneRef.current;
+      // 1) Direct reticle hit on a projected opponent hitbox
       for (const pt of fx.current.playerTargets) {
         if (Math.hypot(cx - pt.x, cy - pt.headY) <= pt.headR) {
           targetId = pt.id;
@@ -503,14 +556,15 @@ export default function ArenaCanvas(props: Props) {
           break;
         }
       }
+      // 2) Lock-on fallback from room players (never invent player_id from camera vision)
+      if (!targetId && lockedTargetRef.current) {
+        targetId = lockedTargetRef.current.id;
+        const visionZone = video.current ? sampleZone(video.current, off.current, me.color, zoomCur.current) : null;
+        if (visionZone) zone = visionZone;
+      }
+      send({ type: "fire", weapon: wep, ...(targetId ? { target_id: targetId, zone } : {}) });
       if (targetId) {
         send({ type: "hit_claim", target_id: targetId, weapon: wep, zone });
-      } else {
-        const color = sample(video.current!, off.current, me.color, zoomCur.current);
-        if (color) {
-          const fallback = state.players.find(pl => pl.id !== me.id && pl.online && pl.hp > 0 && pl.color === color);
-          send({ type: "hit_claim", target_id: fallback?.id, weapon: wep, zone: "body", color });
-        }
       }
     }
   };
@@ -540,6 +594,7 @@ export default function ArenaCanvas(props: Props) {
       if (e.code === "Digit1") selectWeapon("pistol");
       if (e.code === "Digit2") selectWeapon("sniper");
       if (e.code === "KeyQ") selectWeapon(weaponRef.current === "pistol" ? "sniper" : "pistol");
+      if (e.code === "Tab" || e.code === "KeyT") { e.preventDefault(); cycleTarget(); }
       if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
         if (settingsRef.current.adsMode === "hold") setAds(true);
         else if (!e.repeat) setAds(v => !v);
@@ -605,8 +660,12 @@ export default function ArenaCanvas(props: Props) {
         ads={ads}
         editing={editing}
         weapon={weapon}
+        lockedTarget={lockedTarget}
+        targetCount={fallbackCandidates.length}
+        reticleZone={reticleZone}
         settings={settings}
         onSelectWeapon={selectWeapon}
+        onCycleTarget={cycleTarget}
         onFireDown={handleFireDown}
         onFireUp={stopAutoFire}
         onAdsDown={handleAdsDown}

@@ -133,6 +133,12 @@ class Room:
                 p.ammo -= 1; p.last_fire = p.shot = now
                 p.shot_weapon = weapon; p.last_cooldown = cd
                 s.dirty = True
+                # Validate optional target_id on fire event (reject self-hits or unknown IDs).
+                raw_tid = m.get("target_id")
+                if raw_tid is not None and raw_tid != "":
+                    vt = s.players.get(raw_tid) or next((pl for pl in s.players.values() if pl.pub == raw_tid), None)
+                    if vt is None or vt is p:
+                        p.shot = 0
             else:
                 await s.send(p, {"type": "fire_blocked", "weapon": weapon,
                     "retry_ms": max(0, int((p.last_cooldown - (now - p.last_fire)) * 1000))})
@@ -150,23 +156,17 @@ class Room:
             spec = WEAPONS[weapon]
             zone = "head" if m.get("zone") == "head" else "body"
             target_id = m.get("target_id")
-            t = None
-            if target_id:
-                t = s.players.get(target_id) or next((pl for pl in s.players.values() if pl.pub == target_id), None)
-                # Reject self-hits, offline, dead, or shielded targets.
-                if t is p or not t or not t.ws or not t.hp or t.shield > now:
-                    t = None
-            else:
-                targets = [pl for pl in s.online() if pl is not p and pl.color == m.get("color") != p.color
-                           and pl.hp and pl.shield <= now]
-                if targets:
-                    t = min(targets, key=lambda x: x.hp)
-            if t:
-                dmg = spec["head_damage"] if zone == "head" else spec["body_damage"]
-                delta = spec["head_score"] if zone == "head" else spec["body_score"]
-                p.shot = 0; s.damage(t, dmg); p.score += delta; s.dirty = True
-                await s.send(p, {"type": "hit", "target_id": t.pub, "weapon": weapon, "zone": zone, "delta": delta})
-                await s.send(t, {"type": "damaged", "from": p.pub, "weapon": weapon, "zone": zone, "damage": dmg})
+            if not target_id:
+                return
+            t = s.players.get(target_id) or next((pl for pl in s.players.values() if pl.pub == target_id), None)
+            # Strictly reject unknown IDs, self-hits, offline, dead, or shielded targets.
+            if t is None or t is p or not t.ws or not t.hp or t.shield > now:
+                return
+            dmg = spec["head_damage"] if zone == "head" else spec["body_damage"]
+            delta = spec["head_score"] if zone == "head" else spec["body_score"]
+            p.shot = 0; s.damage(t, dmg); p.score += delta; s.dirty = True
+            await s.send(p, {"type": "hit", "target_id": t.pub, "weapon": weapon, "zone": zone, "delta": delta})
+            await s.send(t, {"type": "damaged", "from": p.pub, "weapon": weapon, "zone": zone, "damage": dmg})
 
 class RoomManager:
     def __init__(s): s.rooms = {}
