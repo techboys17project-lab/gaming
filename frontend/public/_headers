@@ -3,3 +3,6 @@
 
 /weapons/*
   Cache-Control: public, max-age=604800
+
+/sfx/*
+  Cache-Control: public, max-age=604800

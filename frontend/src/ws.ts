@@ -1,4 +1,5 @@
-import { HitZone, Weapon } from "./types";
+import { HitEvent, HitZone, Weapon } from "./types";
+export type { HitEvent };
 
 export interface FirePayload {
   type: "fire";
@@ -35,6 +36,7 @@ export class Net {
   private ping?: number;
   private timer?: number;
   private tries = 0;
+  private hitSeq = 0;
   private closed = false;
 
   constructor(
@@ -53,7 +55,25 @@ export class Net {
       this.onStatus("");
       this.ping = window.setInterval(() => this.send({ type: "ping" }), 15000);
     };
-    ws.onmessage = e => this.onMsg(JSON.parse(e.data));
+    ws.onmessage = e => {
+      const msg = JSON.parse(e.data);
+      if (msg?.type === "hit" && typeof msg.points_delta === "number") {
+        const hit: HitEvent = {
+          id: `${Date.now()}-${++this.hitSeq}`,
+          shooter_id: String(msg.shooter_id ?? ""),
+          target_id: String(msg.target_id ?? ""),
+          weapon: msg.weapon === "sniper" ? "sniper" : "pistol",
+          zone: msg.zone === "head" ? "head" : "body",
+          points_delta: msg.points_delta,
+          damage: typeof msg.damage === "number" ? msg.damage : 0,
+          target_hp: typeof msg.target_hp === "number" ? msg.target_hp : 0,
+          scores: msg.scores && typeof msg.scores === "object" ? msg.scores : {},
+        };
+        this.onMsg({ ...msg, ...hit });
+        return;
+      }
+      this.onMsg(msg);
+    };
     ws.onclose = e => {
       clearInterval(this.ping);
       if (this.closed) return;

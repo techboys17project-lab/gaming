@@ -3,6 +3,48 @@ let noiseBuf: AudioBuffer | null = null;
 let dryBus: GainNode | null = null;
 let wetBus: GainNode | null = null;
 
+type SampleKey = "pistolShot" | "pistolReload" | "sniperShot" | "sniperReload";
+
+const SAMPLE_URLS: Record<SampleKey, string> = {
+  pistolShot: "/sfx/pistol-shot.mp3",
+  pistolReload: "/sfx/pistol-reload.mp3",
+  sniperShot: "/sfx/sniper-shot.mp3",
+  sniperReload: "/sfx/sniper-reload.mp3",
+};
+
+const buffers: Partial<Record<SampleKey, AudioBuffer>> = {};
+let loadingStarted = false;
+
+function preloadSamples(c: AudioContext) {
+  if (loadingStarted) return;
+  loadingStarted = true;
+  (Object.keys(SAMPLE_URLS) as SampleKey[]).forEach(async key => {
+    try {
+      const res = await fetch(SAMPLE_URLS[key]);
+      if (!res.ok) return;
+      const arr = await res.arrayBuffer();
+      buffers[key] = await c.decodeAudioData(arr);
+    } catch {
+      // Keep synthesized fallback if fetch/decode fails.
+    }
+  });
+}
+
+function playSample(c: AudioContext, key: SampleKey, gain = 1.0): boolean {
+  const buf = buffers[key];
+  if (!buf) {
+    preloadSamples(c);
+    return false;
+  }
+  const src = c.createBufferSource();
+  src.buffer = buf;
+  const g = c.createGain();
+  g.gain.value = gain;
+  src.connect(g).connect(c.destination);
+  src.start(0);
+  return true;
+}
+
 function makeSoftClipCurve(amount = 2.4): Float32Array<ArrayBuffer> {
   const n = 1024;
   const buf = new ArrayBuffer(n * 4);
@@ -21,10 +63,8 @@ function makeReverbIR(c: AudioContext, seconds = 1.15, decay = 2.8): AudioBuffer
     const data = ir.getChannelData(ch);
     for (let i = 0; i < len; i++) {
       const t = i / len;
-      // Early reflection bursts + smooth outdoor decay tail
       const early = i < c.sampleRate * 0.08 ? 1.35 : 1.0;
       const env = Math.pow(1 - t, decay) * early;
-      // Slight low-pass darkening over distance
       const prev = i > 0 ? data[i - 1] : 0;
       const white = (Math.random() * 2 - 1) * env;
       data[i] = prev * (0.28 + t * 0.52) + white * (0.72 - t * 0.52);
@@ -45,7 +85,6 @@ function ensure(): AudioContext | null {
   }
 
   if (!dryBus || !wetBus) {
-    // Master chain: Warm Soft-Clip Saturation -> Tight Compressor -> Output
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -14;
     comp.knee.value = 10;
@@ -76,6 +115,8 @@ function ensure(): AudioContext | null {
     wetBus.gain.value = 0.55;
     wetBus.connect(convolver).connect(wetFilter).connect(shaper);
   }
+
+  preloadSamples(ctx);
   return ctx;
 }
 
@@ -99,7 +140,6 @@ function noiseBurst(
   const t = c.currentTime + delay;
   const src = c.createBufferSource();
   src.buffer = noiseBuf;
-  // Slightly randomize playback offset so rapid shots never sound robotic!
   const offset = Math.random() * 0.4;
 
   const filter = c.createBiquadFilter();
@@ -154,56 +194,28 @@ function tone(
   o.stop(t + dur + 0.03);
 }
 
-function brassClink(c: AudioContext, delay: number, vol = 0.065) {
-  const f = 4100 + Math.random() * 700;
-  tone(c, delay, 0.045, f, f * 0.94, vol, "sine", 0.25);
-  tone(c, delay, 0.032, f * 1.62, f * 1.54, vol * 0.55, "triangle", 0.2);
-}
-
 export const sfx = {
-  // Punchy 9mm/.45 semi-auto pistol crack with blowback slide, echo, and brass casing tink.
+  // Custom uploaded pistol shot effect (/sfx/pistol-shot.mp3) with synth fallback.
   pistol: () => {
     const c = ensure();
     if (!c) return;
-    // Instant supersonic whip crack
+    if (playSample(c, "pistolShot", 1.0)) return;
     noiseBurst(c, 0, 0.055, "highpass", 2400, 750, 0.78, 0.6, 0.42);
-    // Main gunpowder blast
     noiseBurst(c, 0, 0.135, "bandpass", 1150, 210, 0.85, 0.75, 0.55);
-    // Low body air-punch
-    noiseBurst(c, 0, 0.09, "lowpass", 480, 120, 0.65, 0.9, 0.3);
-    // Tight chamber kick
     tone(c, 0, 0.095, 225, 42, 0.68, "triangle", 0.15);
-    // Crisp metallic slide blowback double-click
-    noiseBurst(c, 0.042, 0.032, "bandpass", 3900, 2400, 0.22, 3.8, 0.08);
-    noiseBurst(c, 0.082, 0.028, "bandpass", 3100, 1900, 0.18, 3.4, 0.08);
-    // Subtle bouncing brass shell casing
-    brassClink(c, 0.39, 0.045);
-    brassClink(c, 0.51, 0.026);
   },
 
-  // Heavy AWM/Kar98k bolt-action sniper thunder: massive crack, sub boom, valley echo & bolt cycle.
+  // Custom uploaded sniper shot effect (/sfx/sniper-shot.mp3) with synth fallback.
   sniper: () => {
     const c = ensure();
     if (!c) return;
-    // Deafening supersonic crack
+    if (playSample(c, "sniperShot", 1.0)) return;
     noiseBurst(c, 0, 0.11, "highpass", 2600, 420, 1.0, 0.55, 0.75);
-    // Explosive cannon blast
     noiseBurst(c, 0, 0.28, "lowpass", 2800, 115, 0.98, 0.65, 0.85);
-    noiseBurst(c, 0.01, 0.19, "bandpass", 920, 180, 0.78, 0.7, 0.7);
-    // Chest-thumping sub recoil shockwave
     tone(c, 0, 0.28, 155, 24, 0.88, "sawtooth", 0.22);
-    tone(c, 0, 0.24, 96, 26, 0.76, "sine", 0.18);
-    // Distant outdoor valley slap echo
-    noiseBurst(c, 0.21, 0.32, "bandpass", 780, 190, 0.34, 0.7, 0.9);
-    // Crisp 4-part bolt-action cycle
-    noiseBurst(c, 0.43, 0.04, "bandpass", 3100, 1900, 0.24, 4.2, 0.15); // lift handle
-    noiseBurst(c, 0.51, 0.07, "bandpass", 1750, 920, 0.28, 2.8, 0.18);  // pull bolt back
-    brassClink(c, 0.62, 0.065);                                         // ejected casing clink
-    noiseBurst(c, 0.72, 0.06, "bandpass", 1250, 2350, 0.25, 3.2, 0.15); // push bolt forward
-    tone(c, 0.80, 0.04, 680, 310, 0.2, "square", 0.1);                  // bolt lock
   },
 
-  // Crisp PUBG-style bullet hit marker (armor tick + quick harmonic confirm).
+  // Crisp bullet hit marker.
   hit: () => {
     const c = ensure();
     if (!c) return;
@@ -211,22 +223,20 @@ export const sfx = {
     tone(c, 0.008, 0.048, 1750, 980, 0.22, "triangle", 0.1);
   },
 
-  // Weapon-specific magazine eject, heavy slam, and slide/bolt rack.
+  // Custom uploaded pistol & sniper reload sounds with synth fallback.
   reload: (weapon: "pistol" | "sniper" = "pistol") => {
     const c = ensure();
     if (!c) return;
     if (weapon === "sniper") {
+      if (playSample(c, "sniperReload", 1.0)) return;
       noiseBurst(c, 0, 0.055, "bandpass", 1900, 900, 0.28, 3.2, 0.15);
       noiseBurst(c, 0.38, 0.08, "bandpass", 1150, 580, 0.38, 2.2, 0.18);
-      tone(c, 0.39, 0.065, 250, 82, 0.26, "triangle", 0.1);
       noiseBurst(c, 0.78, 0.065, "bandpass", 2700, 1350, 0.3, 3.6, 0.15);
-      noiseBurst(c, 0.96, 0.072, "bandpass", 1450, 2500, 0.34, 3.4, 0.15);
     } else {
+      if (playSample(c, "pistolReload", 1.0)) return;
       noiseBurst(c, 0, 0.048, "bandpass", 2600, 1100, 0.26, 3.4, 0.12);
       noiseBurst(c, 0.48, 0.06, "bandpass", 1450, 760, 0.32, 2.5, 0.15);
-      tone(c, 0.49, 0.05, 310, 105, 0.22, "triangle", 0.1);
       noiseBurst(c, 0.92, 0.048, "bandpass", 2200, 3300, 0.3, 3.6, 0.12);
-      noiseBurst(c, 1.04, 0.052, "bandpass", 3500, 1650, 0.34, 3.2, 0.12);
     }
   },
 

@@ -1,0 +1,9 @@
+{
+  "name": "Light Wars AR",
+  "short_name": "Light Wars",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#020617",
+  "theme_color": "#020617"
+}

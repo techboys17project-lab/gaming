@@ -5,14 +5,15 @@ import { startCamera, stopCamera, wake, unwake } from "../camera";
 import { sfx } from "../audio";
 import { DEFAULT_LAYOUT, loadSettings, saveSettings } from "../settings";
 import { drawPistol, drawSniper, drawSniperScope, GunAnchor, WEAPON_STATS } from "../weapons";
-import { BtnPos, Color, ControlId, HEX, HitZone, HudSettings, Player, State, Weapon } from "../types";
+import { BtnPos, Color, ControlId, HEX, HitEvent, HitZone, HudSettings, Player, State, Weapon } from "../types";
 
 export interface Aim { yaw: number; pitch: number; rawYaw: number; rawPitch: number; yaw0: number; pitch0: number; gyro: boolean; }
-interface Props { state: State; me: Player; send(m: object): void; aim: Ref<Aim>; events: Ref<{ hit: number; damage: number }>; offset: Ref<number>; onGyro(): void; onLeave(): void; }
+interface Props { state: State; me: Player; send(m: object): void; aim: Ref<Aim>; events: Ref<{ hit: number; damage: number }>; offset: Ref<number>; lastHit: HitEvent | null; onGyro(): void; onLeave(): void; }
 
 interface Shell { x: number; y: number; vx: number; vy: number; rot: number; vr: number; life: number; w: number; h: number; }
 interface Smoke { x: number; y: number; vx: number; vy: number; r: number; life: number; maxLife: number; }
 interface Tracer { x1: number; y1: number; x2: number; y2: number; life: number; maxLife: number; sniper: boolean; }
+interface FloatNum { x: number; y: number; text: string; color: string; born: number; dur: number; }
 interface PlayerTarget { id: string; x: number; bodyY: number; bodyW: number; bodyH: number; headY: number; headR: number; shield: boolean; }
 
 const wrap = (d: number) => ((((d + 180) % 360) + 360) % 360) - 180;
@@ -97,12 +98,42 @@ export default function ArenaCanvas(props: Props) {
     ammo: props.me.ammo,
     targets: [] as { id: number; x: number; y: number; r: number }[],
     playerTargets: [] as PlayerTarget[],
+    targetFlash: {} as Record<string, number>,
+    floats: [] as FloatNum[],
     shells: [] as Shell[],
     smokes: [] as Smoke[],
     tracers: [] as Tracer[],
   });
+  const seenHitId = useRef("");
   useEffect(() => { fx.current.ammo = props.me.ammo; }, [props.me]);
   useEffect(() => { saveSettings(settings); }, [settings]);
+
+  // Spawn one floating raw signed number (+5, +20, -30, -60) per unique hit event id.
+  useEffect(() => {
+    const h = props.lastHit;
+    if (!h || h.id === seenHitId.current) return;
+    seenHitId.current = h.id;
+    const now = performance.now();
+    fx.current.targetFlash[h.target_id] = now + 260;
+
+    if (h.shooter_id === props.me.id) {
+      const c = canvas.current;
+      const cx = (c?.clientWidth ?? window.innerWidth) / 2;
+      const cy = (c?.clientHeight ?? window.innerHeight) / 2;
+      const pt = fx.current.playerTargets.find(t => t.id === h.target_id);
+      const sx = pt ? pt.x : cx;
+      const sy = pt ? (h.zone === "head" ? pt.headY - pt.headR : pt.bodyY - 12) : cy - 26;
+      const sign = h.points_delta >= 0 ? "+" : "";
+      fx.current.floats.push({
+        x: sx + (Math.random() - 0.5) * 16,
+        y: sy,
+        text: `${sign}${h.points_delta}`,
+        color: h.points_delta >= 0 ? "#34d399" : "#f43f5e",
+        born: now,
+        dur: 900,
+      });
+    }
+  }, [props.lastHit, props.me.id]);
 
   const stopAutoFire = () => {
     if (holdTimer.current !== null) {
@@ -226,11 +257,12 @@ export default function ArenaCanvas(props: Props) {
 
           const col = HEX[pl.color];
           const isLocked = lockedTargetRef.current?.id === pl.id;
+          const flashed = (fx.current.targetFlash[pl.id] ?? 0) > now;
           g.save();
-          g.strokeStyle = pl.shield ? "#38bdf8" : col;
-          g.fillStyle = isLocked ? "rgba(15,23,42,0.52)" : "rgba(2,6,23,0.42)";
+          g.strokeStyle = flashed ? "#f43f5e" : pl.shield ? "#38bdf8" : col;
+          g.fillStyle = flashed ? "rgba(244,63,94,0.45)" : isLocked ? "rgba(15,23,42,0.52)" : "rgba(2,6,23,0.42)";
           g.shadowColor = g.strokeStyle;
-          g.shadowBlur = isLocked ? 18 : 12;
+          g.shadowBlur = flashed ? 22 : isLocked ? 18 : 12;
           g.lineWidth = isLocked ? 3.5 : 2.5;
           // Body hitbox
           g.beginPath();
@@ -449,6 +481,30 @@ export default function ArenaCanvas(props: Props) {
         line(cx - 18, cy + 18, cx - 7, cy + 7); line(cx + 18, cy + 18, cx + 7, cy + 7);
       }
 
+      // Floating raw signed score numbers (+5, +20, -30, -60) — unboxed, no pill/badge.
+      for (let i = fx.current.floats.length - 1; i >= 0; i--) {
+        const fn = fx.current.floats[i];
+        const elapsed = now - fn.born;
+        if (elapsed >= fn.dur) {
+          fx.current.floats.splice(i, 1);
+          continue;
+        }
+        const p = elapsed / fn.dur;
+        const yOff = p * 54;
+        const alpha = p < 0.7 ? 1 : 1 - (p - 0.7) / 0.3;
+        g.save();
+        g.globalAlpha = Math.max(0, alpha);
+        g.font = "900 28px system-ui, sans-serif";
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        g.fillStyle = fn.color;
+        g.shadowColor = "rgba(0,0,0,0.8)";
+        g.shadowBlur = 6;
+        g.shadowOffsetY = 2;
+        g.fillText(fn.text, fn.x, fn.y - yOff);
+        g.restore();
+      }
+
       g.restore();
       if (now - events.current.damage < 300) { g.fillStyle = "rgba(244,63,94,.32)"; g.fillRect(0, 0, w, h); }
       raf = requestAnimationFrame(draw);
@@ -628,6 +684,14 @@ export default function ArenaCanvas(props: Props) {
   const moveControl = (id: ControlId, pos: BtnPos) => setSettings(s => ({ ...s, layout: { ...s.layout, [id]: pos } }));
   const resetLayout = () => setSettings(s => ({ ...s, layout: DEFAULT_LAYOUT }));
 
+  const lastHitSummary = (() => {
+    const h = props.lastHit;
+    if (!h) return null;
+    const tName = props.state.players.find(pl => pl.id === h.target_id)?.name ?? "Player";
+    const sign = h.points_delta >= 0 ? "+" : "";
+    return `${tName} -${h.damage} HP • ${sign}${h.points_delta}`;
+  })();
+
   return (
     <div
       className="relative h-full overflow-hidden"
@@ -663,6 +727,7 @@ export default function ArenaCanvas(props: Props) {
         lockedTarget={lockedTarget}
         targetCount={fallbackCandidates.length}
         reticleZone={reticleZone}
+        lastHitSummary={lastHitSummary}
         settings={settings}
         onSelectWeapon={selectWeapon}
         onCycleTarget={cycleTarget}

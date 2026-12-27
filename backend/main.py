@@ -165,7 +165,18 @@ class Room:
             dmg = spec["head_damage"] if zone == "head" else spec["body_damage"]
             delta = spec["head_score"] if zone == "head" else spec["body_score"]
             p.shot = 0; s.damage(t, dmg); p.score += delta; s.dirty = True
-            await s.send(p, {"type": "hit", "target_id": t.pub, "weapon": weapon, "zone": zone, "delta": delta})
+            hit_event = {
+                "type": "hit",
+                "shooter_id": p.pub,
+                "target_id": t.pub,
+                "weapon": weapon,
+                "zone": zone,
+                "points_delta": delta,
+                "damage": dmg,
+                "target_hp": t.hp,
+                "scores": {pl.pub: pl.score for pl in s.players.values()},
+            }
+            await asyncio.gather(*(s.send(pl, hit_event) for pl in s.online()))
             await s.send(t, {"type": "damaged", "from": p.pub, "weapon": weapon, "zone": zone, "damage": dmg})
 
 class RoomManager:

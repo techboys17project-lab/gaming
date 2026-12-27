@@ -10,6 +10,7 @@ interface Props {
   lockedTarget: Player | null;
   targetCount: number;
   reticleZone: HitZone;
+  lastHitSummary: string | null;
   settings: HudSettings;
   onSelectWeapon(w: Weapon): void;
   onCycleTarget(): void;
@@ -216,6 +217,13 @@ export default function HUD(p: Props) {
               {p.targetCount > 1 && <span className="text-[10px] text-cyan-300">⟳</span>}
             </button>
           )}
+        </div>
+      )}
+
+      {/* Minimal unboxed single-line last-hit summary */}
+      {!editing && state.mode === "pvp" && p.lastHitSummary && (
+        <div className="pointer-events-none absolute left-1/2 top-24 -translate-x-1/2 whitespace-nowrap text-xs font-bold tracking-wide text-slate-100 [text-shadow:0_2px_6px_rgba(0,0,0,0.85)]">
+          {p.lastHitSummary}
         </div>
       )}
 
