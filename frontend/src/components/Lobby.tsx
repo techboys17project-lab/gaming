@@ -102,8 +102,8 @@ export default function Lobby(p: Props) {
           </div>
 
           <div className="grid grid-cols-1 gap-3 landscape:grid-cols-12 md:grid-cols-12">
-            {/* LEFT PANEL — Operator Profile & Loadout */}
-            <section className="glass flex flex-col justify-between gap-3 p-3.5 sm:p-4 landscape:col-span-6 md:col-span-6">
+            {/* LEFT PANEL — Operator Profile */}
+            <section className="glass flex flex-col justify-center gap-3 p-3.5 sm:p-4 landscape:col-span-6 md:col-span-6">
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-black uppercase tracking-widest text-slate-400">Operator</span>
@@ -153,32 +153,6 @@ export default function Lobby(p: Props) {
                       </button>
                     );
                   })}
-                </div>
-              </div>
-
-              {/* Loadout Preview Strip */}
-              <div className="grid grid-cols-2 gap-2 border-t border-slate-700/50 pt-3">
-                <div className="flex flex-col items-center rounded-xl border border-slate-700/50 bg-slate-950/55 p-2">
-                  <img
-                    src="/weapons/pistol.png"
-                    alt="Pistol"
-                    className="h-12 w-full object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.65)]"
-                  />
-                  <div className="mt-1 flex w-full items-center justify-between text-[10px] font-black">
-                    <span className="text-slate-200">PISTOL</span>
-                    <span className="font-mono text-amber-300">+5 / -30</span>
-                  </div>
-                </div>
-                <div className="flex flex-col items-center rounded-xl border border-slate-700/50 bg-slate-950/55 p-2">
-                  <img
-                    src="/weapons/sniper.png"
-                    alt="Sniper"
-                    className="h-12 w-full object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.65)]"
-                  />
-                  <div className="mt-1 flex w-full items-center justify-between text-[10px] font-black">
-                    <span className="text-slate-200">SNIPER</span>
-                    <span className="font-mono text-cyan-300">+20 / -60</span>
-                  </div>
                 </div>
               </div>
             </section>
