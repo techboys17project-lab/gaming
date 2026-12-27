@@ -23,6 +23,7 @@ export default function App() {
   const youRef = useRef("");
   youRef.current = you;
   const net = useRef<Net | null>(null);
+  const autoStartMode = useRef<"coop" | null>(null);
   const events = useRef({ hit: 0, damage: 0 });
   const offset = useRef(0);
   const aim = useRef<Aim>({ yaw: 0, pitch: 0, rawYaw: 0, rawPitch: 0, yaw0: 0, pitch0: 0, gyro: false });
@@ -45,8 +46,19 @@ export default function App() {
     if (!room) return;
     store.setItem("room", room);
     const n = new Net(room, () => new URLSearchParams({ player_id: pid, name: profile.current.name || "Player", color: profile.current.color }).toString(), m => {
-      if (m.type === "state") { offset.current = m.now - Date.now() / 1000; setState(m); }
-      else if (m.type === "welcome") setYou(m.you);
+      if (m.type === "state") {
+        offset.current = m.now - Date.now() / 1000;
+        setState(m);
+        if (autoStartMode.current && m.state === "LOBBY" && m.host && m.host === youRef.current) {
+          const mode = autoStartMode.current;
+          autoStartMode.current = null;
+          n.send({ type: "start_match", mode });
+        }
+      }
+      else if (m.type === "welcome") {
+        youRef.current = m.you;
+        setYou(m.you);
+      }
       else if (m.type === "hit") {
         if (typeof m.points_delta === "number") {
           setLastHit(m as HitEvent);
@@ -120,12 +132,13 @@ export default function App() {
     const ok = await toggleFullscreenLandscape();
     setFullscreen(ok);
   };
-  const joinRoom = (c: string) => {
+  const joinRoom = (c: string, autoCoop = false) => {
     unlock();
     void enterFullscreenLandscape();
+    autoStartMode.current = autoCoop ? "coop" : null;
     setRoom(c);
   };
-  const leave = () => { store.removeItem("room"); setRoom(""); };
+  const leave = () => { autoStartMode.current = null; store.removeItem("room"); setRoom(""); };
   const send = (m: object) => net.current?.send(m);
   const me = state?.players.find(p => p.id === you);
   const playing = state && me && (state.state === "COUNTDOWN" || state.state === "PLAYING");
