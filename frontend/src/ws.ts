@@ -1,3 +1,18 @@
+import { Color, HitZone, Weapon } from "./types";
+
+export interface FirePayload {
+  type: "fire";
+  weapon: Weapon;
+}
+
+export interface HitClaimPayload {
+  type: "hit_claim";
+  target_id?: string;
+  weapon: Weapon;
+  zone: HitZone;
+  color?: Color;
+}
+
 function buildWsUrl(code: string, query: string): string {
   const raw = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
   if (raw) {
@@ -56,6 +71,16 @@ export class Net {
 
   send(m: object) {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(m));
+  }
+
+  sendFire(weapon: Weapon) {
+    const payload: FirePayload = { type: "fire", weapon };
+    this.send(payload);
+  }
+
+  sendHitClaim(target_id: string | undefined, weapon: Weapon, zone: HitZone, color?: Color) {
+    const payload: HitClaimPayload = { type: "hit_claim", target_id, weapon, zone, ...(color ? { color } : {}) };
+    this.send(payload);
   }
 
   close() {

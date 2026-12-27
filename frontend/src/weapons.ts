@@ -1,8 +1,41 @@
 import { Weapon } from "./types";
 
-export const WEAPON_STATS: Record<Weapon, { label: string; cooldown: number; adsZoom: number; shake: number; flashSize: number }> = {
-  pistol: { label: "PISTOL", cooldown: 280, adsZoom: 1.5, shake: 6.5, flashSize: 52 },
-  sniper: { label: "SNIPER", cooldown: 950, adsZoom: 3.0, shake: 14, flashSize: 88 },
+export const WEAPON_STATS: Record<
+  Weapon,
+  {
+    label: string;
+    cooldown: number;
+    adsZoom: number;
+    shake: number;
+    flashSize: number;
+    bodyScore: number;
+    headScore: number;
+    bodyDamage: number;
+    headDamage: number;
+  }
+> = {
+  pistol: {
+    label: "PISTOL",
+    cooldown: 250,
+    adsZoom: 1.5,
+    shake: 6.5,
+    flashSize: 52,
+    bodyScore: 5,
+    headScore: -30,
+    bodyDamage: 20,
+    headDamage: 40,
+  },
+  sniper: {
+    label: "SNIPER",
+    cooldown: 1000,
+    adsZoom: 3.0,
+    shake: 14,
+    flashSize: 88,
+    bodyScore: 20,
+    headScore: -60,
+    bodyDamage: 45,
+    headDamage: 80,
+  },
 };
 
 export interface GunAnchor {

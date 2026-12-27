@@ -6,6 +6,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 COOLDOWN, SHIELD, MAX_HP, MAX_AMMO, RELOAD = 0.25, 2.0, 100, 12, 1.2
+WEAPONS = {
+    "pistol": {"cooldown": 0.25, "body_damage": 20, "head_damage": 40, "body_score": 5, "head_score": -30},
+    "sniper": {"cooldown": 1.0,  "body_damage": 45, "head_damage": 80, "body_score": 20, "head_score": -60},
+}
 DURATION = int(os.getenv("MATCH_SECONDS", "180"))
 TTL, COLORS = 600, ("cyan", "magenta", "amber", "lime")
 
@@ -26,10 +30,12 @@ def origin_allowed(origin: str | None, host: str | None) -> bool:
 class Player:
     def __init__(s, name, color):
         s.pub, s.name, s.color, s.ws = uuid.uuid4().hex[:8], name, color, None
+        s.yaw, s.pitch, s.ph = 0.0, 0.0, random.uniform(0, math.tau)
         s.reset()
     def reset(s):
         s.hp, s.ammo, s.score = MAX_HP, MAX_AMMO, 0
-        s.last_fire = s.reload_at = s.respawn_at = s.shield = s.shot = 0.0
+        s.last_fire = s.last_cooldown = s.reload_at = s.respawn_at = s.shield = s.shot = 0.0
+        s.shot_weapon = "pistol"
 
 class Room:
     def __init__(s, code):
@@ -46,7 +52,8 @@ class Room:
                 "host": s.players[s.host].pub if s.host in s.players else None,
                 "players": [{"id": p.pub, "name": p.name, "color": p.color, "hp": p.hp,
                     "ammo": p.ammo, "score": p.score, "online": bool(p.ws),
-                    "reloading": p.reload_at > 0, "shield": p.shield > now} for p in s.players.values()]}
+                    "reloading": p.reload_at > 0, "shield": p.shield > now,
+                    "yaw": p.yaw, "pitch": p.pitch, "ph": p.ph} for p in s.players.values()]}
 
     async def send(s, p, msg):
         with suppress(Exception):
@@ -61,7 +68,12 @@ class Room:
         s.mode = mode if mode in ("coop", "pvp") else "coop"
         s.duration = min(600, max(30, duration))
         s.players = {k: p for k, p in s.players.items() if p.ws}
-        for p in s.players.values(): p.reset()
+        player_list = list(s.players.values())
+        count = max(1, len(player_list))
+        for i, p in enumerate(player_list):
+            p.reset()
+            p.yaw = round(((i / count) * 360.0 + 180.0) % 360.0 - 180.0, 1)
+            p.pitch = round(random.uniform(-4, 6), 1)
         s.state, s.ends, s.wave, s.drones = "COUNTDOWN", time.time() + 3, 0, []
 
     def spawn_wave(s):
@@ -115,9 +127,15 @@ class Room:
         elif a == "start_match" and ((s.state == "LOBBY" and pid == s.host) or s.state == "RESULTS"):
             s.start(m.get("mode", s.mode), int(m.get("duration", s.duration))); s.dirty = True
         elif a == "fire" and alive:
-            if p.ammo > 0 and not p.reload_at and now - p.last_fire >= COOLDOWN:
+            weapon = m.get("weapon") if m.get("weapon") in WEAPONS else "pistol"
+            cd = WEAPONS[weapon]["cooldown"]
+            if p.ammo > 0 and not p.reload_at and now - p.last_fire >= p.last_cooldown:
                 p.ammo -= 1; p.last_fire = p.shot = now
-            s.dirty = True
+                p.shot_weapon = weapon; p.last_cooldown = cd
+                s.dirty = True
+            else:
+                await s.send(p, {"type": "fire_blocked", "weapon": weapon,
+                    "retry_ms": max(0, int((p.last_cooldown - (now - p.last_fire)) * 1000))})
         elif a == "reload" and alive and p.ammo < MAX_AMMO and not p.reload_at:
             p.reload_at, s.dirty = now + RELOAD, True
         elif a == "drone_kill" and alive and s.mode == "coop" and now - p.shot < 0.5:
@@ -128,12 +146,27 @@ class Room:
                     s.drones.remove(d); p.score += 90
                 await s.send(p, {"type": "hit"})
         elif a == "hit_claim" and alive and s.mode == "pvp" and now - p.shot < 0.5:
-            targets = [t for t in s.online() if t is not p and t.color == m.get("color") != p.color
-                       and t.hp and t.shield <= now]
-            if targets:
-                t = min(targets, key=lambda x: x.hp)
-                p.shot = 0; s.damage(t, 20); p.score += 20 if t.hp else 120
-                await s.send(p, {"type": "hit"}); await s.send(t, {"type": "damaged"})
+            weapon = m.get("weapon") if m.get("weapon") in WEAPONS else p.shot_weapon
+            spec = WEAPONS[weapon]
+            zone = "head" if m.get("zone") == "head" else "body"
+            target_id = m.get("target_id")
+            t = None
+            if target_id:
+                t = s.players.get(target_id) or next((pl for pl in s.players.values() if pl.pub == target_id), None)
+                # Reject self-hits, offline, dead, or shielded targets.
+                if t is p or not t or not t.ws or not t.hp or t.shield > now:
+                    t = None
+            else:
+                targets = [pl for pl in s.online() if pl is not p and pl.color == m.get("color") != p.color
+                           and pl.hp and pl.shield <= now]
+                if targets:
+                    t = min(targets, key=lambda x: x.hp)
+            if t:
+                dmg = spec["head_damage"] if zone == "head" else spec["body_damage"]
+                delta = spec["head_score"] if zone == "head" else spec["body_score"]
+                p.shot = 0; s.damage(t, dmg); p.score += delta; s.dirty = True
+                await s.send(p, {"type": "hit", "target_id": t.pub, "weapon": weapon, "zone": zone, "delta": delta})
+                await s.send(t, {"type": "damaged", "from": p.pub, "weapon": weapon, "zone": zone, "damage": dmg})
 
 class RoomManager:
     def __init__(s): s.rooms = {}

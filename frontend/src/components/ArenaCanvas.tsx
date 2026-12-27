@@ -5,7 +5,7 @@ import { startCamera, stopCamera, wake, unwake } from "../camera";
 import { sfx } from "../audio";
 import { DEFAULT_LAYOUT, loadSettings, saveSettings } from "../settings";
 import { drawPistol, drawSniper, drawSniperScope, GunAnchor, WEAPON_STATS } from "../weapons";
-import { BtnPos, Color, ControlId, HEX, HudSettings, Player, State, Weapon } from "../types";
+import { BtnPos, Color, ControlId, HEX, HitZone, HudSettings, Player, State, Weapon } from "../types";
 
 export interface Aim { yaw: number; pitch: number; rawYaw: number; rawPitch: number; yaw0: number; pitch0: number; gyro: boolean; }
 interface Props { state: State; me: Player; send(m: object): void; aim: Ref<Aim>; events: Ref<{ hit: number; damage: number }>; offset: Ref<number>; onGyro(): void; onLeave(): void; }
@@ -13,6 +13,7 @@ interface Props { state: State; me: Player; send(m: object): void; aim: Ref<Aim>
 interface Shell { x: number; y: number; vx: number; vy: number; rot: number; vr: number; life: number; w: number; h: number; }
 interface Smoke { x: number; y: number; vx: number; vy: number; r: number; life: number; maxLife: number; }
 interface Tracer { x1: number; y1: number; x2: number; y2: number; life: number; maxLife: number; sniper: boolean; }
+interface PlayerTarget { id: string; x: number; bodyY: number; bodyW: number; bodyH: number; headY: number; headR: number; shield: boolean; }
 
 const wrap = (d: number) => ((((d + 180) % 360) + 360) % 360) - 180;
 const HUES: Record<Color, [number, number]> = { cyan: [170, 205], magenta: [280, 335], amber: [28, 55], lime: [70, 140] };
@@ -68,9 +69,11 @@ export default function ArenaCanvas(props: Props) {
 
   const fx = useRef({
     shot: 0,
+    shotCooldown: 0,
     shotWeapon: "pistol" as Weapon,
     ammo: props.me.ammo,
     targets: [] as { id: number; x: number; y: number; r: number }[],
+    playerTargets: [] as PlayerTarget[],
     shells: [] as Shell[],
     smokes: [] as Smoke[],
     tracers: [] as Tracer[],
@@ -162,11 +165,12 @@ export default function ArenaCanvas(props: Props) {
 
       const t = Date.now() / 1000 + offset.current;
       fx.current.targets = [];
-      let near: { dy: number } | null = null;
+      fx.current.playerTargets = [];
+      let near: { dy: number; label: string } | null = null;
       for (const d of state.drones) {
         const dy = wrap(d.yaw + 12 * Math.sin(t * 0.8 + d.ph) - a.yaw);
         const dp = d.pitch + 6 * Math.sin(t * 1.3 + d.ph) - a.pitch;
-        if (!near || Math.abs(dy) < Math.abs(near.dy)) near = { dy };
+        if (!near || Math.abs(dy) < Math.abs(near.dy)) near = { dy, label: "DRONE" };
         if (Math.abs(dy) > 65 || Math.abs(dp) > 65) continue;
         const x = cx + Math.tan(dy * rad) * f, y = cy - Math.tan(dp * rad) * f;
         const r = Math.max(30, Math.min(w, h) * 0.09) * z;
@@ -178,9 +182,63 @@ export default function ArenaCanvas(props: Props) {
         g.shadowBlur = 0;
       }
 
-      if (near && !fx.current.targets.length) {
-        g.fillStyle = "#fbbf24"; g.font = "bold 18px system-ui"; g.textAlign = "center";
-        g.fillText(near.dy < 0 ? "◀ DRONE" : "DRONE ▶", near.dy < 0 ? 58 : w - 58, cy);
+      if (state.mode === "pvp") {
+        for (const pl of state.players) {
+          if (pl.id === me.id || !pl.online || pl.hp <= 0) continue;
+          const baseYaw = pl.yaw ?? 0;
+          const basePitch = pl.pitch ?? 0;
+          const ph = pl.ph ?? 0;
+          const dy = wrap(baseYaw + 10 * Math.sin(t * 0.55 + ph) - a.yaw);
+          const dp = basePitch + 3 * Math.sin(t * 0.9 + ph) - a.pitch;
+          if (!near || Math.abs(dy) < Math.abs(near.dy)) near = { dy, label: pl.name.toUpperCase() };
+          if (Math.abs(dy) > 65 || Math.abs(dp) > 65) continue;
+          const x = cx + Math.tan(dy * rad) * f;
+          const bodyY = cy - Math.tan(dp * rad) * f;
+          const unit = Math.max(26, Math.min(w, h) * 0.085) * z;
+          const bodyW = unit * 0.95;
+          const bodyH = unit * 1.45;
+          const headR = unit * 0.34;
+          const headY = bodyY - bodyH * 0.5 - headR * 0.85;
+          fx.current.playerTargets.push({ id: pl.id, x, bodyY, bodyW, bodyH, headY, headR, shield: pl.shield });
+
+          const col = HEX[pl.color];
+          g.save();
+          g.strokeStyle = pl.shield ? "#38bdf8" : col;
+          g.fillStyle = "rgba(2,6,23,0.42)";
+          g.shadowColor = g.strokeStyle;
+          g.shadowBlur = 12;
+          g.lineWidth = 2.5;
+          // Body hitbox
+          g.beginPath();
+          g.roundRect(x - bodyW / 2, bodyY - bodyH / 2, bodyW, bodyH, unit * 0.22);
+          g.fill();
+          g.stroke();
+          // Head hitbox
+          g.beginPath();
+          g.arc(x, headY, headR, 0, Math.PI * 2);
+          g.fill();
+          g.stroke();
+          g.shadowBlur = 0;
+
+          // Label + HP bar above head
+          const barW = bodyW * 1.15;
+          const barY = headY - headR - 14;
+          g.fillStyle = "rgba(15,23,42,0.8)";
+          g.fillRect(x - barW / 2, barY, barW, 5);
+          g.fillStyle = pl.shield ? "#38bdf8" : col;
+          g.fillRect(x - barW / 2, barY, barW * Math.max(0, Math.min(1, pl.hp / 100)), 5);
+          g.fillStyle = "#f8fafc";
+          g.font = "bold 12px system-ui";
+          g.textAlign = "center";
+          g.fillText(`${pl.name}${pl.shield ? " [SHD]" : ""}`, x, barY - 4);
+          g.restore();
+        }
+      }
+
+      const hasVisible = fx.current.targets.length > 0 || fx.current.playerTargets.length > 0;
+      if (near && !hasVisible) {
+        g.fillStyle = "#fbbf24"; g.font = "bold 16px system-ui"; g.textAlign = "center";
+        g.fillText(near.dy < 0 ? `◀ ${near.label}` : `${near.label} ▶`, near.dy < 0 ? 72 : w - 72, cy);
       }
 
       // Bullet tracers & sniper vapor trails (replaces old sci-fi lasers!)
@@ -376,10 +434,12 @@ export default function ArenaCanvas(props: Props) {
     const { me, send, state } = live.current, now = performance.now();
     const wep = weaponRef.current;
     const stats = WEAPON_STATS[wep];
-    if (modalRef.current || state.state !== "PLAYING" || !me.hp || me.reloading || now - fx.current.shot < stats.cooldown) return;
+    if (modalRef.current || state.state !== "PLAYING" || !me.hp || me.reloading) return;
+    if (now - fx.current.shot < fx.current.shotCooldown) return;
     if (fx.current.ammo <= 0) { sfx.empty(); return reload(); }
     fx.current.ammo--;
     fx.current.shot = now;
+    fx.current.shotCooldown = stats.cooldown;
     fx.current.shotWeapon = wep;
 
     // Realistic gunshot audio + haptic kick
@@ -424,13 +484,34 @@ export default function ArenaCanvas(props: Props) {
     if (shellDelay) window.setTimeout(spawnShell, shellDelay);
     else spawnShell();
 
-    send({ type: "fire" });
+    send({ type: "fire", weapon: wep });
     if (state.mode === "coop") {
       const d = fx.current.targets.find(d => Math.abs(d.x - cx) < d.r && Math.abs(d.y - cy) < d.r * 0.7);
       if (d) send({ type: "drone_kill", drone: d.id });
     } else {
-      const color = sample(video.current!, off.current, me.color, zoomCur.current);
-      if (color) send({ type: "hit_claim", color });
+      let targetId: string | undefined;
+      let zone: HitZone = "body";
+      for (const pt of fx.current.playerTargets) {
+        if (Math.hypot(cx - pt.x, cy - pt.headY) <= pt.headR) {
+          targetId = pt.id;
+          zone = "head";
+          break;
+        }
+        if (Math.abs(cx - pt.x) <= pt.bodyW / 2 && Math.abs(cy - pt.bodyY) <= pt.bodyH / 2) {
+          targetId = pt.id;
+          zone = "body";
+          break;
+        }
+      }
+      if (targetId) {
+        send({ type: "hit_claim", target_id: targetId, weapon: wep, zone });
+      } else {
+        const color = sample(video.current!, off.current, me.color, zoomCur.current);
+        if (color) {
+          const fallback = state.players.find(pl => pl.id !== me.id && pl.online && pl.hp > 0 && pl.color === color);
+          send({ type: "hit_claim", target_id: fallback?.id, weapon: wep, zone: "body", color });
+        }
+      }
     }
   };
 
