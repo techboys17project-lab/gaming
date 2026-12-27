@@ -22,6 +22,9 @@ interface Props {
   onSelectWeapon(w: Weapon): void;
   onCycleTarget(): void;
   onToggleNightVision(): void;
+  onOpenArmory(): void;
+  onBombPlant(active: boolean): void;
+  onBombDefuse(active: boolean): void;
   onFireDown(): void;
   onFireUp(): void;
   onAdsDown(): void;
@@ -122,6 +125,14 @@ export default function HUD(p: Props) {
   const lowHp = hpPct > 0 && hpPct <= 30;
   const teamColor = HEX[me.color];
   const displayScore = state.mode === "coop" ? p.soloScore : me.score;
+  const isBomb = state.mode === "bomb" && Boolean(state.bomb_state);
+  const bs = state.bomb_state;
+  const myTeam = me.team ?? "attack";
+  const serverNow = Date.now() / 1000;
+  const bombLeft = bs && bs.bomb_status === "planted" ? Math.max(0, bs.bomb_expires_at - serverNow) : 0;
+  const phaseLeft = bs ? Math.max(0, bs.phase_ends_at - serverNow) : 0;
+  const canPlant = isBomb && bs?.phase === "live" && bs.bomb_status === "unplanted" && myTeam === "attack" && me.hp > 0;
+  const canDefuse = isBomb && bs?.phase === "live" && bs.bomb_status === "planted" && myTeam === "defend" && me.hp > 0;
 
   return (
     <div ref={rootRef} className={`pointer-events-none absolute inset-0 overflow-hidden ${lowHp ? "low-hp" : ""}`}>
@@ -149,14 +160,26 @@ export default function HUD(p: Props) {
           </div>
         </div>
 
-        {/* Center Match Timer + Mode/Wave */}
+        {/* Center Match Timer + Mode/Wave/Bomb Round Score */}
         <div className="tac-pill flex items-center gap-2 px-3 py-1.5 text-center">
-          <span className="font-mono text-lg font-black leading-none text-white">
-            {Math.floor(t / 60)}:{String(t % 60).padStart(2, "0")}
-          </span>
-          <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-300">
-            {state.mode === "coop" ? `W${p.soloWave}` : "PvP"}
-          </span>
+          {isBomb && bs ? (
+            <>
+              <span className="font-mono text-sm font-black leading-none text-amber-300">{bs.wins.attack}</span>
+              <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-black uppercase tracking-wider text-slate-200">
+                R{bs.round_number}
+              </span>
+              <span className="font-mono text-sm font-black leading-none text-cyan-300">{bs.wins.defend}</span>
+            </>
+          ) : (
+            <>
+              <span className="font-mono text-lg font-black leading-none text-white">
+                {Math.floor(t / 60)}:{String(t % 60).padStart(2, "0")}
+              </span>
+              <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-300">
+                {state.mode === "coop" ? `W${p.soloWave}` : "PvP"}
+              </span>
+            </>
+          )}
         </div>
 
         {/* Score + Coins + Night Vision + Recenter + Settings */}
@@ -218,9 +241,38 @@ export default function HUD(p: Props) {
         </div>
       )}
 
+      {/* Bomb Mode: planted countdown, buy-phase Armory reminder, and round winner banner */}
+      {!editing && isBomb && bs && (
+        <div className="pointer-events-auto absolute left-1/2 top-16 flex -translate-x-1/2 flex-col items-center gap-1.5">
+          {bs.bomb_status === "planted" && bs.phase === "live" && (
+            <div className="pointer-events-none flex items-center gap-2 rounded-full border border-red-500/80 bg-red-950/75 px-3.5 py-1 text-xs font-black tracking-widest text-red-200 shadow-[0_0_20px_rgba(239,68,68,0.45)] animate-pulse">
+              <span>BOMB</span>
+              <span className="font-mono text-sm text-white">{bombLeft.toFixed(1)}s</span>
+            </div>
+          )}
+          {bs.phase === "buy" && (
+            <div className="flex items-center gap-2 rounded-full border border-amber-400/60 bg-slate-950/80 px-3 py-1 text-[11px] font-black tracking-wider text-amber-200 backdrop-blur">
+              <span>BUY PHASE • {Math.ceil(phaseLeft)}s</span>
+              <button
+                onPointerDown={e => { e.preventDefault(); e.stopPropagation(); p.onOpenArmory(); }}
+                className="rounded-full bg-amber-400 px-2.5 py-0.5 text-[10px] font-black text-slate-950"
+              >
+                Armory
+              </button>
+            </div>
+          )}
+          {bs.phase === "round_over" && (
+            <div className="pointer-events-none rounded-full border border-white/20 bg-slate-950/80 px-3.5 py-1 text-xs font-black uppercase tracking-widest text-white backdrop-blur">
+              {bs.last_winner === "attack" ? "Attackers Win" : "Defenders Win"}
+              {bs.bomb_status === "exploded" ? " • Detonated" : bs.bomb_status === "defused" ? " • Defused" : ""}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ADS active pill + Night Vision tag + PvP Locked Target badge */}
-      {!editing && (p.ads || p.nightVision || (state.mode === "pvp" && p.lockedTarget)) && (
-        <div className="pointer-events-auto absolute left-1/2 top-16 flex -translate-x-1/2 items-center gap-1.5">
+      {!editing && (p.ads || p.nightVision || ((state.mode === "pvp" || state.mode === "bomb") && p.lockedTarget)) && (
+        <div className="pointer-events-auto absolute left-1/2 top-24 flex -translate-x-1/2 items-center gap-1.5">
           {p.nightVision && (
             <div className="pointer-events-none rounded-full border border-emerald-400/50 bg-emerald-950/60 px-2 py-0.5 text-[9px] font-black tracking-widest text-emerald-300">
               NVG ON
@@ -231,7 +283,7 @@ export default function HUD(p: Props) {
               {WEAPON_STATS[p.weapon].adsZoom.toFixed(1)}×
             </div>
           )}
-          {state.mode === "pvp" && p.lockedTarget && (
+          {(state.mode === "pvp" || state.mode === "bomb") && p.lockedTarget && (
             <button
               onPointerDown={e => { e.preventDefault(); e.stopPropagation(); p.onCycleTarget(); }}
               title="Tap to cycle target (Tab / T)"
@@ -258,14 +310,58 @@ export default function HUD(p: Props) {
       )}
 
       {/* Minimal unboxed single-line last-hit or friendly-fire message */}
-      {!editing && (p.friendlyMsg || (state.mode === "pvp" && p.lastHitSummary)) && (
+      {!editing && (p.friendlyMsg || ((state.mode === "pvp" || state.mode === "bomb") && p.lastHitSummary)) && (
         <div
-          className={`pointer-events-none absolute left-1/2 top-24 -translate-x-1/2 whitespace-nowrap text-xs font-bold tracking-wide [text-shadow:0_2px_6px_rgba(0,0,0,0.85)] ${
+          className={`pointer-events-none absolute left-1/2 top-32 -translate-x-1/2 whitespace-nowrap text-xs font-bold tracking-wide [text-shadow:0_2px_6px_rgba(0,0,0,0.85)] ${
             p.friendlyMsg ? "text-emerald-300" : "text-slate-100"
           }`}
         >
           {p.friendlyMsg ?? p.lastHitSummary}
         </div>
+      )}
+
+      {/* Bomb Mode: Single thumb-friendly PLANT / DEFUSE hold button (team-matched only) */}
+      {!editing && (canPlant || canDefuse) && bs && (
+        <button
+          onPointerDown={e => {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+            if (canPlant) p.onBombPlant(true);
+            else p.onBombDefuse(true);
+          }}
+          onPointerUp={e => {
+            e.stopPropagation();
+            if (canPlant) p.onBombPlant(false);
+            else p.onBombDefuse(false);
+          }}
+          onPointerCancel={() => {
+            if (canPlant) p.onBombPlant(false);
+            else p.onBombDefuse(false);
+          }}
+          className={`tac-btn pointer-events-auto absolute bottom-28 left-1/2 h-14 min-w-[144px] -translate-x-1/2 overflow-hidden rounded-full border-2 px-5 text-xs font-black uppercase tracking-[0.2em] ${
+            canPlant
+              ? "border-amber-400 bg-amber-950/75 text-amber-200 shadow-[0_0_24px_rgba(251,191,36,0.35)]"
+              : "border-cyan-400 bg-cyan-950/75 text-cyan-200 shadow-[0_0_24px_rgba(34,211,238,0.35)]"
+          }`}
+        >
+          <span
+            className="absolute inset-y-0 left-0 transition-all duration-100"
+            style={{
+              width: `${Math.round((canPlant ? bs.plant_progress : bs.defuse_progress) * 100)}%`,
+              background: canPlant ? "rgba(251,191,36,0.4)" : "rgba(34,211,238,0.4)",
+            }}
+          />
+          <span className="relative z-10">
+            {canPlant
+              ? bs.plant_progress > 0
+                ? `PLANTING ${Math.round(bs.plant_progress * 100)}%`
+                : "HOLD PLANT"
+              : bs.defuse_progress > 0
+                ? `DEFUSING ${Math.round(bs.defuse_progress * 100)}%`
+                : "HOLD DEFUSE"}
+          </span>
+        </button>
       )}
 
       {/* Right-thumb FIRE button (PUBG style) */}

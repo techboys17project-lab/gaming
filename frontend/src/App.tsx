@@ -93,6 +93,16 @@ export default function App() {
         }
       }
       else if (m.type === "damaged") { events.current.damage = performance.now(); sfx.damage(); navigator.vibrate?.(120); }
+      else if (m.type === "bomb_state" && m.bomb_state) {
+        if (typeof m.now === "number") offset.current = m.now - Date.now() / 1000;
+        setState(prev => (prev ? { ...prev, bomb_state: m.bomb_state } : prev));
+      }
+      else if (m.type === "round_reward" && typeof m.coins === "number") {
+        setArmory(prev => ({ ...prev, coins: prev.coins + m.coins }));
+      }
+      else if (m.type === "friendly_fire") {
+        sfx.friendly();
+      }
     }, setStatus);
     net.current = n;
     return () => { n.close(); setState(null); setLastHit(null); setStatus(""); };

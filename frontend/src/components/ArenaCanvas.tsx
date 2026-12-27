@@ -157,14 +157,16 @@ export default function ArenaCanvas(props: Props) {
     setWeapon(props.armory.equipped);
   }, [props.armory.equipped]);
 
-  // Friendly fire guard: teammates (matching team color) are NEVER hostile lock-on candidates.
+  // Friendly fire guard: teammates (matching team in bomb mode, or matching color in pvp) are NEVER hostile.
+  const isTeammate = (p: Player) =>
+    props.state.mode === "bomb" ? p.team === props.me.team : p.color === props.me.color;
   const hostileOnline = props.state.players.filter(
-    p => p.id !== props.me.id && p.color !== props.me.color && p.online && p.hp > 0
+    p => p.id !== props.me.id && !isTeammate(p) && p.online && p.hp > 0
   );
-  const hostileAll = props.state.players.filter(p => p.id !== props.me.id && p.color !== props.me.color);
+  const hostileAll = props.state.players.filter(p => p.id !== props.me.id && !isTeammate(p));
   const fallbackCandidates = hostileOnline.length ? hostileOnline : hostileAll;
   const lockedTarget =
-    props.state.mode === "pvp"
+    props.state.mode === "pvp" || props.state.mode === "bomb"
       ? fallbackCandidates.find(p => p.id === lockedId) ?? fallbackCandidates[0] ?? null
       : null;
 
@@ -459,11 +461,50 @@ export default function ArenaCanvas(props: Props) {
         }
       }
 
-      // PvP room players (with Friendly Fire / Teammate indicator!)
-      if (state.mode === "pvp") {
+      // Bomb Mode: minimal Bomb Site ring projected in AR space
+      if (state.mode === "bomb" && state.bomb_state) {
+        const bs = state.bomb_state;
+        const sdy = wrap(bs.site_yaw - a.yaw);
+        const sdp = bs.site_pitch - a.pitch;
+        if (Math.abs(sdy) <= 68 && Math.abs(sdp) <= 65) {
+          const sx = cx + Math.tan(sdy * rad) * f;
+          const sy = cy - Math.tan(sdp * rad) * f;
+          const sr = Math.max(38, Math.min(w, h) * 0.11) * z;
+          const pulse = 0.5 + 0.5 * Math.sin(now * 0.008);
+          const ringColor =
+            bs.bomb_status === "planted"
+              ? `rgba(244,63,94,${0.55 + pulse * 0.4})`
+              : bs.bomb_status === "defused"
+                ? "#34d399"
+                : "#fbbf24";
+          g.save();
+          g.strokeStyle = ringColor;
+          g.lineWidth = bs.bomb_status === "planted" ? 3.5 : 2.5;
+          g.setLineDash(bs.bomb_status === "planted" ? [] : [8, 6]);
+          g.shadowColor = ringColor;
+          g.shadowBlur = bs.bomb_status === "planted" ? 20 : 10;
+          g.beginPath();
+          g.arc(sx, sy, sr, 0, Math.PI * 2);
+          g.stroke();
+          g.setLineDash([]);
+          g.shadowBlur = 0;
+          g.fillStyle = ringColor;
+          g.font = "900 11px system-ui";
+          g.textAlign = "center";
+          g.fillText(
+            bs.bomb_status === "planted" ? "SITE • ARMED" : bs.bomb_status === "defused" ? "SITE • SAFE" : "BOMB SITE A",
+            sx,
+            sy + sr + 16
+          );
+          g.restore();
+        }
+      }
+
+      // PvP & Bomb room players (with Friendly Fire / Teammate indicator!)
+      if (state.mode === "pvp" || state.mode === "bomb") {
         for (const pl of state.players) {
           if (pl.id === me.id || !pl.online || pl.hp <= 0) continue;
-          const friendly = pl.color === me.color;
+          const friendly = state.mode === "bomb" ? pl.team === me.team : pl.color === me.color;
           const baseYaw = pl.yaw ?? 0;
           const basePitch = pl.pitch ?? 0;
           const ph = pl.ph ?? 0;
@@ -533,7 +574,7 @@ export default function ArenaCanvas(props: Props) {
       if (now - lastZoneCheck.current > 120) {
         lastZoneCheck.current = now;
         let nextZone: HitZone | null = null;
-        if (state.mode === "pvp") {
+        if (state.mode === "pvp" || state.mode === "bomb") {
           for (const pt of fx.current.playerTargets) {
             if (pt.friendly) continue;
             if (Math.hypot(cx - pt.x, cy - pt.headY) <= pt.headR) { nextZone = "head"; break; }
@@ -750,8 +791,9 @@ export default function ArenaCanvas(props: Props) {
 
   const cycleTarget = () => {
     const { state, me } = live.current;
-    const alive = state.players.filter(p => p.id !== me.id && p.color !== me.color && p.online && p.hp > 0);
-    const list = alive.length ? alive : state.players.filter(p => p.id !== me.id && p.color !== me.color);
+    const isAlly = (p: Player) => (state.mode === "bomb" ? p.team === me.team : p.color === me.color);
+    const alive = state.players.filter(p => p.id !== me.id && !isAlly(p) && p.online && p.hp > 0);
+    const list = alive.length ? alive : state.players.filter(p => p.id !== me.id && !isAlly(p));
     if (!list.length) return;
     const idx = list.findIndex(p => p.id === lockedTargetRef.current?.id);
     setLockedId(list[(idx + 1) % list.length].id);
@@ -1024,6 +1066,9 @@ export default function ArenaCanvas(props: Props) {
         onSelectWeapon={selectWeapon}
         onCycleTarget={cycleTarget}
         onToggleNightVision={() => setNightVision(v => !v)}
+        onOpenArmory={() => { setAds(false); stopAutoFire(); setArmoryOpen(true); }}
+        onBombPlant={active => props.send({ type: "bomb_plant", active })}
+        onBombDefuse={active => props.send({ type: "bomb_defuse", active })}
         onFireDown={handleFireDown}
         onFireUp={stopAutoFire}
         onAdsDown={handleAdsDown}

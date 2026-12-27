@@ -1,5 +1,5 @@
-import { HitEvent, HitZone, Weapon } from "./types";
-export type { HitEvent };
+import { BombState, HitEvent, HitZone, Mode, Weapon } from "./types";
+export type { BombState, HitEvent };
 
 export interface FirePayload {
   type: "fire";
@@ -107,6 +107,18 @@ export class Net {
   sendHitClaim(target_id: string, weapon: Weapon, zone: HitZone) {
     const payload: HitClaimPayload = { type: "hit_claim", target_id, weapon, zone };
     this.send(payload);
+  }
+
+  sendStartMatch(mode: Mode) {
+    this.send({ type: "start_match", mode });
+  }
+
+  sendBombPlant(active: boolean) {
+    this.send({ type: "bomb_plant", active });
+  }
+
+  sendBombDefuse(active: boolean) {
+    this.send({ type: "bomb_defuse", active });
   }
 
   close() {

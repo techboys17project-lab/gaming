@@ -12,6 +12,8 @@ WEAPONS = {
     "burst":  {"cooldown": 0.32, "reload": 1.8, "body_damage": 25, "head_damage": 50, "body_score": 10, "head_score": -35},
     "plasma": {"cooldown": 0.55, "reload": 2.2, "body_damage": 35, "head_damage": 65, "body_score": 15, "head_score": -45},
 }
+BUY_SECONDS, LIVE_SECONDS, BOMB_TIMER, ROUND_OVER_SECONDS = 8.0, 90.0, 25.0, 5.0
+PLANT_SECONDS, DEFUSE_SECONDS = 3.0, 4.0
 DURATION = int(os.getenv("MATCH_SECONDS", "180"))
 TTL, COLORS = 600, ("cyan", "magenta", "amber", "lime")
 
@@ -32,6 +34,8 @@ def origin_allowed(origin: str | None, host: str | None) -> bool:
 class Player:
     def __init__(s, name, color):
         s.pub, s.name, s.color, s.ws = uuid.uuid4().hex[:8], name, color, None
+        s.team = "attack"
+        s.coins = 0
         s.yaw, s.pitch, s.ph = 0.0, 0.0, random.uniform(0, math.tau)
         s.reset()
     def reset(s):
@@ -44,18 +48,53 @@ class Room:
         s.code, s.players, s.host, s.state, s.mode = code, {}, None, "LOBBY", "coop"
         s.drones, s.wave, s.next_id, s.ends = [], 0, 0, 0.0
         s.duration, s.dirty, s.synced, s.idle = DURATION, True, 0.0, time.time()
+        s.reset_bomb()
+
+    def reset_bomb(s):
+        s.round_number = 0
+        s.phase = "buy"
+        s.phase_ends_at = 0.0
+        s.bomb_status = "unplanted"
+        s.plant_progress = 0.0
+        s.defuse_progress = 0.0
+        s.bomb_expires_at = 0.0
+        s.planter_id = None
+        s.defuser_id = None
+        s.round_wins = {"attack": 0, "defend": 0}
+        s.last_winner = None
+        s.site_yaw = 0.0
+        s.site_pitch = -2.0
+        s.last_tick = time.time()
+
+    def bomb_state(s):
+        return {
+            "round_number": s.round_number,
+            "phase": s.phase,
+            "phase_ends_at": s.phase_ends_at,
+            "bomb_status": s.bomb_status,
+            "plant_progress": round(s.plant_progress, 3),
+            "defuse_progress": round(s.defuse_progress, 3),
+            "bomb_expires_at": s.bomb_expires_at,
+            "wins": dict(s.round_wins),
+            "last_winner": s.last_winner,
+            "site_yaw": s.site_yaw,
+            "site_pitch": s.site_pitch,
+        }
 
     def online(s): return [p for p in s.players.values() if p.ws]
 
     def snapshot(s):
         now = time.time()
-        return {"type": "state", "code": s.code, "state": s.state, "mode": s.mode, "now": now,
+        snap = {"type": "state", "code": s.code, "state": s.state, "mode": s.mode, "now": now,
                 "left": max(0, s.ends - now), "wave": s.wave, "drones": s.drones,
                 "host": s.players[s.host].pub if s.host in s.players else None,
-                "players": [{"id": p.pub, "name": p.name, "color": p.color, "hp": p.hp,
-                    "ammo": p.ammo, "score": p.score, "online": bool(p.ws),
+                "players": [{"id": p.pub, "name": p.name, "color": p.color, "team": p.team, "hp": p.hp,
+                    "ammo": p.ammo, "score": p.score, "coins": p.coins, "online": bool(p.ws),
                     "reloading": p.reload_at > 0, "shield": p.shield > now,
                     "yaw": p.yaw, "pitch": p.pitch, "ph": p.ph} for p in s.players.values()]}
+        if s.mode == "bomb":
+            snap["bomb_state"] = s.bomb_state()
+        return snap
 
     async def send(s, p, msg):
         with suppress(Exception):
@@ -67,16 +106,56 @@ class Room:
         await asyncio.gather(*(s.send(p, msg) for p in s.online()))
 
     def start(s, mode, duration):
-        s.mode = mode if mode in ("coop", "pvp") else "coop"
+        s.mode = mode if mode in ("coop", "pvp", "bomb") else "coop"
         s.duration = min(600, max(30, duration))
         s.players = {k: p for k, p in s.players.items() if p.ws}
         player_list = list(s.players.values())
         count = max(1, len(player_list))
         for i, p in enumerate(player_list):
             p.reset()
+            p.team = "attack" if i % 2 == 0 else "defend"
             p.yaw = round(((i / count) * 360.0 + 180.0) % 360.0 - 180.0, 1)
             p.pitch = round(random.uniform(-4, 6), 1)
         s.state, s.ends, s.wave, s.drones = "COUNTDOWN", time.time() + 3, 0, []
+        s.reset_bomb()
+
+    def start_bomb_round(s, now):
+        s.round_number += 1
+        s.phase = "buy"
+        s.phase_ends_at = now + BUY_SECONDS
+        s.bomb_status = "unplanted"
+        s.plant_progress = 0.0
+        s.defuse_progress = 0.0
+        s.bomb_expires_at = 0.0
+        s.planter_id = None
+        s.defuser_id = None
+        s.last_winner = None
+        for p in s.players.values():
+            p.hp, p.ammo, p.reload_at, p.respawn_at, p.shield = MAX_HP, MAX_AMMO, 0, 0, 0
+        s.dirty = True
+
+    async def end_bomb_round(s, winner, status, now):
+        s.bomb_status = status
+        s.phase = "round_over"
+        s.phase_ends_at = now + ROUND_OVER_SECONDS
+        s.last_winner = winner
+        s.round_wins[winner] += 1
+        s.planter_id = None
+        s.defuser_id = None
+        s.dirty = True
+        for p in s.online():
+            reward = 150 if p.team == winner else 75
+            p.coins += reward
+            p.score += 50 if p.team == winner else 15
+            await s.send(p, {"type": "round_reward", "winner": winner, "coins": reward, "total_coins": p.coins})
+        await s.send_bomb_state()
+
+    async def send_bomb_state(s):
+        msg = {"type": "bomb_state", "bomb_state": s.bomb_state(), "now": time.time()}
+        await asyncio.gather(*(s.send(p, msg) for p in s.online()))
+
+    def is_ally(s, a, b):
+        return a.team == b.team if s.mode == "bomb" else a.color == b.color
 
     def spawn_wave(s):
         s.wave += 1
@@ -88,16 +167,20 @@ class Room:
 
     def damage(s, p, amount):
         p.hp = max(0, p.hp - amount)
-        if not p.hp: p.respawn_at = time.time() + 3
+        if not p.hp and s.mode != "bomb":
+            p.respawn_at = time.time() + 3
         s.dirty = True
 
     async def tick(s):
         now = time.time()
+        dt = max(0.0, min(0.5, now - s.last_tick))
+        s.last_tick = now
         if s.state == "COUNTDOWN" and now >= s.ends:
             s.state, s.ends, s.dirty = "PLAYING", now + s.duration, True
             if s.mode == "coop": s.spawn_wave()
+            elif s.mode == "bomb": s.start_bomb_round(now)
         if s.state == "PLAYING":
-            if now >= s.ends:
+            if now >= s.ends and s.mode != "bomb":
                 s.state, s.drones, s.dirty = "RESULTS", [], True
             else:
                 for p in s.players.values():
@@ -116,6 +199,64 @@ class Room:
                                 s.damage(t, 8)
                                 await s.send(t, {"type": "damaged"})
                     if not s.drones: s.spawn_wave(); s.dirty = True
+                elif s.mode == "bomb":
+                    if s.phase == "buy" and now >= s.phase_ends_at:
+                        s.phase = "live"
+                        s.phase_ends_at = now + LIVE_SECONDS
+                        s.dirty = True
+                    elif s.phase == "round_over" and now >= s.phase_ends_at:
+                        if s.round_wins["attack"] >= 5 or s.round_wins["defend"] >= 5:
+                            s.state, s.dirty = "RESULTS", True
+                        else:
+                            s.start_bomb_round(now)
+                    elif s.phase == "live":
+                        # Channeling bomb plant (attackers only)
+                        if s.bomb_status == "unplanted" and s.planter_id:
+                            pl = s.players.get(s.planter_id)
+                            if not pl or not pl.ws or not pl.hp or pl.team != "attack":
+                                s.planter_id = None
+                                s.plant_progress = 0.0
+                            else:
+                                s.plant_progress = min(1.0, s.plant_progress + dt / PLANT_SECONDS)
+                                s.dirty = True
+                                if s.plant_progress >= 1.0:
+                                    s.bomb_status = "planted"
+                                    s.bomb_expires_at = now + BOMB_TIMER
+                                    s.planter_id = None
+                                    await s.send_bomb_state()
+                        elif s.plant_progress > 0 and s.bomb_status == "unplanted":
+                            s.plant_progress = 0.0
+                            s.dirty = True
+
+                        # Channeling bomb defuse (defenders only)
+                        if s.bomb_status == "planted" and s.defuser_id:
+                            df = s.players.get(s.defuser_id)
+                            if not df or not df.ws or not df.hp or df.team != "defend":
+                                s.defuser_id = None
+                                s.defuse_progress = 0.0
+                            else:
+                                s.defuse_progress = min(1.0, s.defuse_progress + dt / DEFUSE_SECONDS)
+                                s.dirty = True
+                                if s.defuse_progress >= 1.0:
+                                    await s.end_bomb_round("defend", "defused", now)
+                        elif s.defuse_progress > 0 and s.bomb_status == "planted":
+                            s.defuse_progress = 0.0
+                            s.dirty = True
+
+                        # Bomb detonation check
+                        if s.phase == "live" and s.bomb_status == "planted" and now >= s.bomb_expires_at:
+                            await s.end_bomb_round("attack", "exploded", now)
+                        # Live timer expiration (unplanted -> defenders win)
+                        elif s.phase == "live" and s.bomb_status == "unplanted" and now >= s.phase_ends_at:
+                            await s.end_bomb_round("defend", "unplanted", now)
+                        # Elimination checks (only when >= 2 players online)
+                        elif s.phase == "live" and len(s.online()) >= 2:
+                            atk_alive = any(pl.hp > 0 for pl in s.online() if pl.team == "attack")
+                            def_alive = any(pl.hp > 0 for pl in s.online() if pl.team == "defend")
+                            if not def_alive:
+                                await s.end_bomb_round("attack", s.bomb_status, now)
+                            elif not atk_alive and s.bomb_status == "unplanted":
+                                await s.end_bomb_round("defend", s.bomb_status, now)
         if s.dirty or (s.state in ("COUNTDOWN", "PLAYING") and now - s.synced >= 1):
             await s.broadcast()
 
@@ -128,6 +269,26 @@ class Room:
             p.color, s.dirty = m["color"], True
         elif a == "start_match" and ((s.state == "LOBBY" and pid == s.host) or s.state == "RESULTS"):
             s.start(m.get("mode", s.mode), int(m.get("duration", s.duration))); s.dirty = True
+        elif a == "bomb_plant" and alive and s.mode == "bomb":
+            active = bool(m.get("active", True))
+            if active and s.phase == "live" and s.bomb_status == "unplanted" and p.team == "attack":
+                s.planter_id = pid
+                s.dirty = True
+            elif not active and s.planter_id == pid:
+                s.planter_id = None
+                s.plant_progress = 0.0
+                s.dirty = True
+            await s.send_bomb_state()
+        elif a == "bomb_defuse" and alive and s.mode == "bomb":
+            active = bool(m.get("active", True))
+            if active and s.phase == "live" and s.bomb_status == "planted" and p.team == "defend":
+                s.defuser_id = pid
+                s.dirty = True
+            elif not active and s.defuser_id == pid:
+                s.defuser_id = None
+                s.defuse_progress = 0.0
+                s.dirty = True
+            await s.send_bomb_state()
         elif a == "fire" and alive:
             weapon = m.get("weapon") if m.get("weapon") in WEAPONS else "pistol"
             cd = WEAPONS[weapon]["cooldown"]
@@ -135,11 +296,10 @@ class Room:
                 p.ammo -= 1; p.last_fire = p.shot = now
                 p.shot_weapon = weapon; p.last_cooldown = cd
                 s.dirty = True
-                # Validate optional target_id on fire event (reject self-hits, teammates, or unknown IDs).
                 raw_tid = m.get("target_id")
                 if raw_tid is not None and raw_tid != "":
                     vt = s.players.get(raw_tid) or next((pl for pl in s.players.values() if pl.pub == raw_tid), None)
-                    if vt is None or vt is p or vt.color == p.color:
+                    if vt is None or vt is p or s.is_ally(p, vt):
                         p.shot = 0
             else:
                 await s.send(p, {"type": "fire_blocked", "weapon": weapon,
@@ -154,7 +314,9 @@ class Room:
                 if d["hp"] <= 0:
                     s.drones.remove(d); p.score += 90
                 await s.send(p, {"type": "hit"})
-        elif a == "hit_claim" and alive and s.mode == "pvp" and now - p.shot < 0.5:
+        elif a == "hit_claim" and alive and s.mode in ("pvp", "bomb") and now - p.shot < 0.5:
+            if s.mode == "bomb" and s.phase != "live":
+                return
             weapon = m.get("weapon") if m.get("weapon") in WEAPONS else p.shot_weapon
             spec = WEAPONS[weapon]
             zone = "head" if m.get("zone") == "head" else "body"
@@ -162,11 +324,10 @@ class Room:
             if not target_id:
                 return
             t = s.players.get(target_id) or next((pl for pl in s.players.values() if pl.pub == target_id), None)
-            # Strictly reject unknown IDs, self-hits, offline, dead, or shielded targets.
             if t is None or t is p or not t.ws or not t.hp or t.shield > now:
                 return
-            # Friendly Fire Protection: matching team color = safe non-damaging event.
-            if t.color == p.color:
+            # Friendly Fire Protection: matching team = safe non-damaging event.
+            if s.is_ally(p, t):
                 p.shot = 0
                 await s.send(p, {"type": "friendly_fire", "target_id": t.pub})
                 return
@@ -241,7 +402,7 @@ async def ws_endpoint(ws: WebSocket, room_code: str, player_id: str = "", name: 
         with suppress(Exception): await old.close(4002)
     if room.host not in room.players or not room.players[room.host].ws:
         room.host = player_id
-    await room.send(p, {"type": "welcome", "you": p.pub})
+    await room.send(p, {"type": "welcome", "you": p.pub, **({"bomb_state": room.bomb_state()} if room.mode == "bomb" else {})})
     await room.broadcast()
     try:
         while True:

@@ -353,16 +353,16 @@ export default function Lobby(p: Props) {
                       </div>
 
                       {host && (
-                        <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-900/90 p-1">
-                          {(["coop", "pvp"] as Mode[]).map(m => (
+                        <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-900/90 p-1">
+                          {(["coop", "pvp", "bomb"] as Mode[]).map(m => (
                             <button
                               key={m}
                               onClick={() => setMode(m)}
-                              className={`rounded-md py-1.5 text-[11px] font-black uppercase tracking-wider transition ${
+                              className={`rounded-md py-1.5 text-[10px] font-black uppercase tracking-wider transition ${
                                 mode === m ? "bg-red-600 text-white" : "text-slate-400 hover:text-white"
                               }`}
                             >
-                              {m === "coop" ? "Drone Waves" : "PvP Mode"}
+                              {m === "coop" ? "Solo Waves" : m === "pvp" ? "PvP" : "Bomb"}
                             </button>
                           ))}
                         </div>
