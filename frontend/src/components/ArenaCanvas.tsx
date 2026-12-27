@@ -535,7 +535,7 @@ export default function ArenaCanvas(props: Props) {
   const reload = () => {
     const { me, send, state } = live.current;
     if (state.state !== "PLAYING" || me.reloading || fx.current.ammo >= 12) return;
-    sfx.reload(weaponRef.current); send({ type: "reload" });
+    sfx.reload(weaponRef.current); send({ type: "reload", weapon: weaponRef.current });
   };
 
   const fire = () => {

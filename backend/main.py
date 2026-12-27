@@ -7,8 +7,8 @@ from fastapi.staticfiles import StaticFiles
 
 COOLDOWN, SHIELD, MAX_HP, MAX_AMMO, RELOAD = 0.25, 2.0, 100, 12, 1.2
 WEAPONS = {
-    "pistol": {"cooldown": 0.25, "body_damage": 20, "head_damage": 40, "body_score": 5, "head_score": -30},
-    "sniper": {"cooldown": 1.0,  "body_damage": 45, "head_damage": 80, "body_score": 20, "head_score": -60},
+    "pistol": {"cooldown": 0.25, "reload": 1.2, "body_damage": 20, "head_damage": 40, "body_score": 5, "head_score": -30},
+    "sniper": {"cooldown": 2.0,  "reload": 5.0, "body_damage": 45, "head_damage": 80, "body_score": 20, "head_score": -60},
 }
 DURATION = int(os.getenv("MATCH_SECONDS", "180"))
 TTL, COLORS = 600, ("cyan", "magenta", "amber", "lime")
@@ -143,7 +143,8 @@ class Room:
                 await s.send(p, {"type": "fire_blocked", "weapon": weapon,
                     "retry_ms": max(0, int((p.last_cooldown - (now - p.last_fire)) * 1000))})
         elif a == "reload" and alive and p.ammo < MAX_AMMO and not p.reload_at:
-            p.reload_at, s.dirty = now + RELOAD, True
+            weapon = m.get("weapon") if m.get("weapon") in WEAPONS else p.shot_weapon
+            p.reload_at, s.dirty = now + WEAPONS[weapon]["reload"], True
         elif a == "drone_kill" and alive and s.mode == "coop" and now - p.shot < 0.5:
             d = next((d for d in s.drones if d["id"] == m.get("drone")), None)
             if d:

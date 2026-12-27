@@ -5,6 +5,7 @@ export const WEAPON_STATS: Record<
   {
     label: string;
     cooldown: number;
+    reloadMs: number;
     adsZoom: number;
     shake: number;
     flashSize: number;
@@ -17,6 +18,7 @@ export const WEAPON_STATS: Record<
   pistol: {
     label: "PISTOL",
     cooldown: 250,
+    reloadMs: 1200,
     adsZoom: 1.5,
     shake: 6.5,
     flashSize: 52,
@@ -27,7 +29,8 @@ export const WEAPON_STATS: Record<
   },
   sniper: {
     label: "SNIPER",
-    cooldown: 1000,
+    cooldown: 2000,
+    reloadMs: 5000,
     adsZoom: 3.0,
     shake: 14,
     flashSize: 88,

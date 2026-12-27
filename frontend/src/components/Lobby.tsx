@@ -233,8 +233,8 @@ export default function Lobby(p: Props) {
                       <div>Up to 16</div>
                     </div>
                     <div className="rounded-lg bg-slate-950/50 py-1.5">
-                      <div className="text-xs font-black text-emerald-300">1.0s BOLT</div>
-                      <div>Sniper CD</div>
+                      <div className="text-xs font-black text-emerald-300">2.0s BOLT</div>
+                      <div>5s reload</div>
                     </div>
                   </div>
                 </>
