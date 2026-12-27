@@ -128,8 +128,16 @@ export default function App() {
     };
   }, []);
 
+  // Attempt fullscreen landscape immediately on launch (succeeds in PWA / permissive browsers).
+  useEffect(() => {
+    void enterFullscreenLandscape();
+  }, []);
+
   const onFirstInteract = () => {
     unlock();
+    if (!isFullscreen()) {
+      void enterFullscreenLandscape();
+    }
     if (!gyroAttempted.current && !aim.current.gyro) {
       gyroAttempted.current = true;
       void gyro();

@@ -3,11 +3,9 @@ import { AdsMode, CrosshairColor, CrosshairStyle, HudSettings } from "../types";
 interface Props {
   settings: HudSettings;
   camera: boolean;
-  gyroOn: boolean;
   onChange(patch: Partial<HudSettings>): void;
   onResetLayout(): void;
   onCustomize(): void;
-  onGyro(): void;
   onCamera(): void;
   onRecenter(): void;
   onClose(): void;
@@ -51,18 +49,8 @@ export default function SettingsModal(p: Props) {
         <div className="space-y-4 text-sm">
           {/* Quick Actions */}
           <section className="space-y-2">
-            <div className="text-[11px] font-bold uppercase tracking-widest text-slate-400">Sensors &amp; Feed</div>
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                onClick={p.onGyro}
-                className={`rounded-xl border px-2 py-2.5 text-xs font-bold transition ${
-                  p.gyroOn
-                    ? "border-cyan-400/70 bg-cyan-500/20 text-cyan-200"
-                    : "border-slate-600/50 bg-slate-800/60 text-slate-200 hover:bg-slate-700/70"
-                }`}
-              >
-                {p.gyroOn ? "Gyro ON" : "Enable Gyro"}
-              </button>
+            <div className="text-[11px] font-bold uppercase tracking-widest text-slate-400">Camera &amp; Aim</div>
+            <div className="grid grid-cols-2 gap-2">
               <button
                 onClick={p.onCamera}
                 className={`rounded-xl border px-2 py-2.5 text-xs font-bold transition ${

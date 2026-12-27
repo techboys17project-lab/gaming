@@ -1074,11 +1074,9 @@ export default function ArenaCanvas(props: Props) {
         <SettingsModal
           settings={settings}
           camera={hasCam}
-          gyroOn={props.aim.current.gyro}
           onChange={updateSettings}
           onResetLayout={resetLayout}
           onCustomize={() => { setSettingsOpen(false); setEditing(true); }}
-          onGyro={props.onGyro}
           onCamera={() => setCamOn(v => !v)}
           onRecenter={recenter}
           onClose={() => setSettingsOpen(false)}
