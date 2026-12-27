@@ -24,6 +24,7 @@ export default function App() {
   const [status, setStatus] = useState("");
   const [fullscreen, setFullscreen] = useState(isFullscreen());
   const [entered, setEntered] = useState(false);
+  const [gyroOn, setGyroOn] = useState(false);
   const [armory, setArmory] = useState<ArmoryState>(() => loadArmory());
   const [armoryOpen, setArmoryOpen] = useState(false);
   const [lastHit, setLastHit] = useState<HitEvent | null>(null);
@@ -100,31 +101,47 @@ export default function App() {
   const count = state?.state === "COUNTDOWN" ? Math.ceil(state.left) : 0;
   useEffect(() => { if (count) sfx.count(); }, [count]);
 
-  const gyro = async () => {
+  const gyro = async (manual = false) => {
+    unlock();
     const D = window.DeviceOrientationEvent as any;
-    if (!D || gyroListening.current) return;
-    try {
-      if (D.requestPermission) {
-        if ((await D.requestPermission()) !== "granted") return;
-      }
-    } catch {
+    if (!D) {
+      if (manual) setStatus("No motion sensor. Drag to aim.");
       return;
     }
-    gyroListening.current = true;
-    window.addEventListener("deviceorientation", onTilt);
+    try {
+      if (D.requestPermission) {
+        const res = await D.requestPermission();
+        if (res !== "granted") {
+          if (manual) setStatus("Motion denied. Drag to aim.");
+          return;
+        }
+      }
+    } catch {
+      if (manual) setStatus("Motion unavailable. Drag to aim.");
+      return;
+    }
+    if (!gyroListening.current) {
+      gyroListening.current = true;
+      window.addEventListener("deviceorientation", onTilt, true);
+      window.addEventListener("deviceorientationabsolute" as any, onTilt, true);
+    }
+    aim.current.gyro = true;
+    setGyroOn(true);
+    setStatus("");
   };
 
-  // Enable gyro by default: attach immediately where allowed, and on first tap for iOS Safari.
-  // Only flips aim.current.gyro = true once real sensor data arrives so desktop mouse aiming stays intact.
+  // Auto-attach gyro on browsers that don't require a permission prompt (Android Chrome/Edge).
   useEffect(() => {
     const D = window.DeviceOrientationEvent as any;
     if (D && !D.requestPermission) {
       gyroListening.current = true;
-      window.addEventListener("deviceorientation", onTilt);
+      window.addEventListener("deviceorientation", onTilt, true);
+      window.addEventListener("deviceorientationabsolute" as any, onTilt, true);
     }
     return () => {
       gyroListening.current = false;
-      window.removeEventListener("deviceorientation", onTilt);
+      window.removeEventListener("deviceorientation", onTilt, true);
+      window.removeEventListener("deviceorientationabsolute" as any, onTilt, true);
     };
   }, []);
 
@@ -135,12 +152,10 @@ export default function App() {
 
   const onFirstInteract = () => {
     unlock();
-    if (!isFullscreen()) {
-      void enterFullscreenLandscape();
-    }
+    // On iOS Safari, request motion permission FIRST before fullscreen so the gesture isn't consumed.
     if (!gyroAttempted.current && !aim.current.gyro) {
       gyroAttempted.current = true;
-      void gyro();
+      void gyro(false);
     }
   };
   const goFullscreen = async () => {
@@ -181,14 +196,16 @@ export default function App() {
 
   const enterGame = () => {
     unlock();
-    void enterFullscreenLandscape();
+    void gyro(false).finally(() => {
+      void enterFullscreenLandscape();
+    });
     setEntered(true);
   };
 
   return (
     <main className="h-full" onPointerDownCapture={onFirstInteract}>
       {!entered && <SplashScreen onEnter={enterGame} />}
-      {playing ? <ArenaCanvas state={state} me={me} armory={armory} send={send} aim={aim} events={events} offset={offset} lastHit={lastHit} onBuyWeapon={buyWeapon} onEquipWeapon={equipWeapon} onEarnCoins={earnCoins} onGyro={gyro} onLeave={leave} />
+      {playing ? <ArenaCanvas state={state} me={me} armory={armory} send={send} aim={aim} events={events} offset={offset} lastHit={lastHit} onBuyWeapon={buyWeapon} onEquipWeapon={equipWeapon} onEarnCoins={earnCoins} onGyro={() => void gyro(true)} gyroOn={gyroOn} onLeave={leave} />
         : state?.state === "RESULTS" ? <Results state={state} you={you} send={send} onLeave={leave} />
         : <Lobby state={state} you={you} room={room} name={name} setName={setName} color={color} coins={armory.coins} fullscreen={fullscreen}
             setColor={c => { setColor(c); send({ type: "join", color: c }); }} join={joinRoom} leave={leave} send={send} onOpenArmory={() => setArmoryOpen(true)} onFullscreen={goFullscreen} />}
@@ -211,7 +228,10 @@ export default function App() {
     const x = -Math.sin(g) * Math.cos(a) - Math.cos(g) * Math.sin(b) * Math.sin(a);
     const y = -Math.sin(g) * Math.sin(a) + Math.cos(g) * Math.sin(b) * Math.cos(a);
     const s = aim.current;
-    s.gyro = true;
+    if (!s.gyro) {
+      s.gyro = true;
+      setGyroOn(true);
+    }
     const first = !s.rawYaw && !s.rawPitch;
     s.rawYaw = Math.atan2(x, y) / r;
     s.rawPitch = Math.asin(Math.max(-1, Math.min(1, -Math.cos(b) * Math.cos(g)))) / r;
