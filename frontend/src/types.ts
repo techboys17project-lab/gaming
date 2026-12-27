@@ -1,6 +1,6 @@
 export type Color = "cyan" | "magenta" | "amber" | "lime";
 export type Mode = "coop" | "pvp";
-export type Weapon = "pistol" | "sniper";
+export type Weapon = "pistol" | "sniper" | "burst" | "plasma";
 export const HEX: Record<Color, string> = { cyan: "#22d3ee", magenta: "#e879f9", amber: "#fbbf24", lime: "#a3e635" };
 export type HitZone = "body" | "head";
 export interface HitEvent {

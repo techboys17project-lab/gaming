@@ -1,39 +1,41 @@
+import { Weapon } from "./types";
+import { WEAPON_STATS } from "./weapons";
+
 let ctx: AudioContext | null = null;
 let noiseBuf: AudioBuffer | null = null;
 let dryBus: GainNode | null = null;
 let wetBus: GainNode | null = null;
 
-type SampleKey = "pistolShot" | "pistolReload" | "sniperShot" | "sniperReload";
+const buffers: Record<string, AudioBuffer> = {};
+const loading = new Set<string>();
 
-const SAMPLE_URLS: Record<SampleKey, string> = {
-  pistolShot: "/sfx/pistol-shot.mp3",
-  pistolReload: "/sfx/pistol-reload.mp3",
-  sniperShot: "/sfx/sniper-shot.mp3",
-  sniperReload: "/sfx/sniper-reload.mp3",
-};
-
-const buffers: Partial<Record<SampleKey, AudioBuffer>> = {};
-let loadingStarted = false;
+function loadUrl(c: AudioContext, url: string) {
+  if (buffers[url] || loading.has(url)) return;
+  loading.add(url);
+  fetch(url)
+    .then(r => (r.ok ? r.arrayBuffer() : null))
+    .then(arr => (arr ? c.decodeAudioData(arr) : null))
+    .then(buf => {
+      if (buf) buffers[url] = buf;
+    })
+    .catch(() => {
+      /* fallback synth remains active */
+    });
+}
 
 function preloadSamples(c: AudioContext) {
-  if (loadingStarted) return;
-  loadingStarted = true;
-  (Object.keys(SAMPLE_URLS) as SampleKey[]).forEach(async key => {
-    try {
-      const res = await fetch(SAMPLE_URLS[key]);
-      if (!res.ok) return;
-      const arr = await res.arrayBuffer();
-      buffers[key] = await c.decodeAudioData(arr);
-    } catch {
-      // Keep synthesized fallback if fetch/decode fails.
-    }
+  (Object.keys(WEAPON_STATS) as Weapon[]).forEach(w => {
+    const spec = WEAPON_STATS[w];
+    if (spec.fireSoundUrl) loadUrl(c, spec.fireSoundUrl);
+    if (spec.reloadSoundUrl) loadUrl(c, spec.reloadSoundUrl);
   });
 }
 
-function playSample(c: AudioContext, key: SampleKey, gain = 1.0): boolean {
-  const buf = buffers[key];
+function playUrl(c: AudioContext, url: string | null, gain = 1.0): boolean {
+  if (!url) return false;
+  const buf = buffers[url];
   if (!buf) {
-    preloadSamples(c);
+    loadUrl(c, url);
     return false;
   }
   const src = c.createBufferSource();
@@ -195,27 +197,30 @@ function tone(
 }
 
 export const sfx = {
-  // Custom uploaded pistol shot effect (/sfx/pistol-shot.mp3) with synth fallback.
-  pistol: () => {
+  fire: (weapon: Weapon) => {
     const c = ensure();
     if (!c) return;
-    if (playSample(c, "pistolShot", 1.0)) return;
-    noiseBurst(c, 0, 0.055, "highpass", 2400, 750, 0.78, 0.6, 0.42);
-    noiseBurst(c, 0, 0.135, "bandpass", 1150, 210, 0.85, 0.75, 0.55);
-    tone(c, 0, 0.095, 225, 42, 0.68, "triangle", 0.15);
+    if (playUrl(c, WEAPON_STATS[weapon].fireSoundUrl, 1.0)) return;
+    if (weapon === "sniper") {
+      noiseBurst(c, 0, 0.11, "highpass", 2600, 420, 1.0, 0.55, 0.75);
+      noiseBurst(c, 0, 0.28, "lowpass", 2800, 115, 0.98, 0.65, 0.85);
+      tone(c, 0, 0.28, 155, 24, 0.88, "sawtooth", 0.22);
+    } else if (weapon === "burst") {
+      noiseBurst(c, 0, 0.06, "bandpass", 1500, 320, 0.82, 0.9, 0.4);
+      tone(c, 0, 0.07, 240, 58, 0.55, "triangle", 0.12);
+      noiseBurst(c, 0.055, 0.06, "bandpass", 1500, 320, 0.76, 0.9, 0.4);
+    } else if (weapon === "plasma") {
+      tone(c, 0, 0.18, 920, 120, 0.55, "sawtooth", 0.35);
+      noiseBurst(c, 0, 0.12, "bandpass", 2200, 400, 0.52, 1.6, 0.35);
+    } else {
+      noiseBurst(c, 0, 0.055, "highpass", 2400, 750, 0.78, 0.6, 0.42);
+      noiseBurst(c, 0, 0.135, "bandpass", 1150, 210, 0.85, 0.75, 0.55);
+      tone(c, 0, 0.095, 225, 42, 0.68, "triangle", 0.15);
+    }
   },
+  pistol: () => sfx.fire("pistol"),
+  sniper: () => sfx.fire("sniper"),
 
-  // Custom uploaded sniper shot effect (/sfx/sniper-shot.mp3) with synth fallback.
-  sniper: () => {
-    const c = ensure();
-    if (!c) return;
-    if (playSample(c, "sniperShot", 1.0)) return;
-    noiseBurst(c, 0, 0.11, "highpass", 2600, 420, 1.0, 0.55, 0.75);
-    noiseBurst(c, 0, 0.28, "lowpass", 2800, 115, 0.98, 0.65, 0.85);
-    tone(c, 0, 0.28, 155, 24, 0.88, "sawtooth", 0.22);
-  },
-
-  // Crisp bullet hit marker.
   hit: () => {
     const c = ensure();
     if (!c) return;
@@ -223,21 +228,19 @@ export const sfx = {
     tone(c, 0.008, 0.048, 1750, 980, 0.22, "triangle", 0.1);
   },
 
-  // Custom uploaded pistol & sniper reload sounds with synth fallback.
-  reload: (weapon: "pistol" | "sniper" = "pistol") => {
+  friendly: () => {
     const c = ensure();
     if (!c) return;
-    if (weapon === "sniper") {
-      if (playSample(c, "sniperReload", 1.0)) return;
-      noiseBurst(c, 0, 0.055, "bandpass", 1900, 900, 0.28, 3.2, 0.15);
-      noiseBurst(c, 0.38, 0.08, "bandpass", 1150, 580, 0.38, 2.2, 0.18);
-      noiseBurst(c, 0.78, 0.065, "bandpass", 2700, 1350, 0.3, 3.6, 0.15);
-    } else {
-      if (playSample(c, "pistolReload", 1.0)) return;
-      noiseBurst(c, 0, 0.048, "bandpass", 2600, 1100, 0.26, 3.4, 0.12);
-      noiseBurst(c, 0.48, 0.06, "bandpass", 1450, 760, 0.32, 2.5, 0.15);
-      noiseBurst(c, 0.92, 0.048, "bandpass", 2200, 3300, 0.3, 3.6, 0.12);
-    }
+    tone(c, 0, 0.08, 420, 320, 0.16, "sine", 0.05);
+  },
+
+  reload: (weapon: Weapon = "pistol") => {
+    const c = ensure();
+    if (!c) return;
+    if (playUrl(c, WEAPON_STATS[weapon].reloadSoundUrl, 1.0)) return;
+    noiseBurst(c, 0, 0.05, "bandpass", 2400, 1100, 0.26, 3.2, 0.12);
+    noiseBurst(c, 0.45, 0.06, "bandpass", 1450, 760, 0.32, 2.5, 0.15);
+    noiseBurst(c, 0.88, 0.05, "bandpass", 2200, 3300, 0.3, 3.5, 0.12);
   },
 
   empty: () => {

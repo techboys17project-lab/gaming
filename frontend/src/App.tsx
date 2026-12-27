@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Net, HitEvent } from "./ws";
 import { sfx, unlock } from "./audio";
+import { ArmoryState, loadArmory, saveArmory } from "./armory";
 import { enterFullscreenLandscape, isFullscreen, toggleFullscreenLandscape } from "./screen";
-import { State, Color } from "./types";
+import { State, Color, Weapon } from "./types";
+import { WEAPON_STATS } from "./weapons";
 import Lobby from "./components/Lobby";
 import SplashScreen from "./components/SplashScreen";
+import ArmoryModal from "./components/ArmoryModal";
 import ArenaCanvas, { Aim } from "./components/ArenaCanvas";
 import Results from "./components/Results";
 
@@ -21,6 +24,8 @@ export default function App() {
   const [status, setStatus] = useState("");
   const [fullscreen, setFullscreen] = useState(isFullscreen());
   const [entered, setEntered] = useState(false);
+  const [armory, setArmory] = useState<ArmoryState>(() => loadArmory());
+  const [armoryOpen, setArmoryOpen] = useState(false);
   const [lastHit, setLastHit] = useState<HitEvent | null>(null);
   const youRef = useRef("");
   youRef.current = you;
@@ -35,6 +40,7 @@ export default function App() {
   profile.current = { name, color };
 
   useEffect(() => { store.setItem("name", name); store.setItem("color", color); }, [name, color]);
+  useEffect(() => { saveArmory(armory); }, [armory]);
   useEffect(() => {
     const sync = () => setFullscreen(isFullscreen());
     document.addEventListener("fullscreenchange", sync);
@@ -145,6 +151,26 @@ export default function App() {
   const me = state?.players.find(p => p.id === you);
   const playing = state && me && (state.state === "COUNTDOWN" || state.state === "PLAYING");
 
+  const buyWeapon = (w: Weapon) => {
+    const spec = WEAPON_STATS[w];
+    setArmory(prev => {
+      if (prev.owned.includes(w) || prev.coins < spec.price) return prev;
+      return {
+        coins: prev.coins - spec.price,
+        owned: [...prev.owned, w],
+        equipped: w,
+      };
+    });
+    sfx.switchWeapon();
+  };
+  const equipWeapon = (w: Weapon) => {
+    setArmory(prev => (prev.owned.includes(w) ? { ...prev, equipped: w } : prev));
+    sfx.switchWeapon();
+  };
+  const earnCoins = (amount: number) => {
+    setArmory(prev => ({ ...prev, coins: prev.coins + amount }));
+  };
+
   const enterGame = () => {
     unlock();
     void enterFullscreenLandscape();
@@ -154,10 +180,18 @@ export default function App() {
   return (
     <main className="h-full" onPointerDownCapture={onFirstInteract}>
       {!entered && <SplashScreen onEnter={enterGame} />}
-      {playing ? <ArenaCanvas state={state} me={me} send={send} aim={aim} events={events} offset={offset} lastHit={lastHit} onGyro={gyro} onLeave={leave} />
+      {playing ? <ArenaCanvas state={state} me={me} armory={armory} send={send} aim={aim} events={events} offset={offset} lastHit={lastHit} onBuyWeapon={buyWeapon} onEquipWeapon={equipWeapon} onEarnCoins={earnCoins} onGyro={gyro} onLeave={leave} />
         : state?.state === "RESULTS" ? <Results state={state} you={you} send={send} onLeave={leave} />
-        : <Lobby state={state} you={you} room={room} name={name} setName={setName} color={color} fullscreen={fullscreen}
-            setColor={c => { setColor(c); send({ type: "join", color: c }); }} join={joinRoom} leave={leave} send={send} onFullscreen={goFullscreen} />}
+        : <Lobby state={state} you={you} room={room} name={name} setName={setName} color={color} coins={armory.coins} fullscreen={fullscreen}
+            setColor={c => { setColor(c); send({ type: "join", color: c }); }} join={joinRoom} leave={leave} send={send} onOpenArmory={() => setArmoryOpen(true)} onFullscreen={goFullscreen} />}
+      {armoryOpen && !playing && (
+        <ArmoryModal
+          armory={armory}
+          onBuy={buyWeapon}
+          onEquip={equipWeapon}
+          onClose={() => setArmoryOpen(false)}
+        />
+      )}
       {status && <div className="glass fixed left-1/2 top-24 -translate-x-1/2 px-4 py-2 text-sm z-20">{status}</div>}
     </main>
   );

@@ -62,7 +62,7 @@ export class Net {
           id: `${Date.now()}-${++this.hitSeq}`,
           shooter_id: String(msg.shooter_id ?? ""),
           target_id: String(msg.target_id ?? ""),
-          weapon: msg.weapon === "sniper" ? "sniper" : "pistol",
+          weapon: (["pistol", "sniper", "burst", "plasma"].includes(msg.weapon) ? msg.weapon : "pistol") as Weapon,
           zone: msg.zone === "head" ? "head" : "body",
           points_delta: msg.points_delta,
           damage: typeof msg.damage === "number" ? msg.damage : 0,

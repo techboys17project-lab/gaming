@@ -1,22 +1,33 @@
 import { Weapon } from "./types";
 
-export const WEAPON_STATS: Record<
-  Weapon,
-  {
-    label: string;
-    cooldown: number;
-    reloadMs: number;
-    adsZoom: number;
-    shake: number;
-    flashSize: number;
-    bodyScore: number;
-    headScore: number;
-    bodyDamage: number;
-    headDamage: number;
-  }
-> = {
+export interface WeaponSpec {
+  id: Weapon;
+  label: string;
+  description: string;
+  price: number;
+  cooldown: number;
+  reloadMs: number;
+  adsZoom: number;
+  shake: number;
+  flashSize: number;
+  bodyScore: number;
+  headScore: number;
+  bodyDamage: number;
+  headDamage: number;
+  // Drop custom PNG / MP3 assets here later without changing UI or combat logic.
+  imageUrl: string | null;
+  fireSoundUrl: string | null;
+  reloadSoundUrl: string | null;
+}
+
+export const WEAPON_ORDER: Weapon[] = ["pistol", "sniper", "burst", "plasma"];
+
+export const WEAPON_STATS: Record<Weapon, WeaponSpec> = {
   pistol: {
+    id: "pistol",
     label: "PISTOL",
+    description: "Fast semi-auto sidearm",
+    price: 0,
     cooldown: 250,
     reloadMs: 1200,
     adsZoom: 1.5,
@@ -26,10 +37,16 @@ export const WEAPON_STATS: Record<
     headScore: -30,
     bodyDamage: 20,
     headDamage: 40,
+    imageUrl: "/weapons/pistol.png",
+    fireSoundUrl: "/sfx/pistol-shot.mp3",
+    reloadSoundUrl: "/sfx/pistol-reload.mp3",
   },
   sniper: {
+    id: "sniper",
     label: "SNIPER",
-    cooldown: 2000,
+    description: "High-impact 3.0× bolt rifle",
+    price: 120,
+    cooldown: 1000,
     reloadMs: 5000,
     adsZoom: 3.0,
     shake: 14,
@@ -38,6 +55,45 @@ export const WEAPON_STATS: Record<
     headScore: -60,
     bodyDamage: 45,
     headDamage: 80,
+    imageUrl: "/weapons/sniper.png",
+    fireSoundUrl: "/sfx/sniper-shot.mp3",
+    reloadSoundUrl: "/sfx/sniper-reload.mp3",
+  },
+  burst: {
+    id: "burst",
+    label: "BURST RIFLE",
+    description: "Balanced tactical carbine",
+    price: 250,
+    cooldown: 320,
+    reloadMs: 1800,
+    adsZoom: 1.85,
+    shake: 8,
+    flashSize: 64,
+    bodyScore: 10,
+    headScore: -35,
+    bodyDamage: 25,
+    headDamage: 50,
+    imageUrl: null,
+    fireSoundUrl: null,
+    reloadSoundUrl: null,
+  },
+  plasma: {
+    id: "plasma",
+    label: "PLASMA BLASTER",
+    description: "Heavy energy prototype",
+    price: 400,
+    cooldown: 550,
+    reloadMs: 2200,
+    adsZoom: 2.0,
+    shake: 10,
+    flashSize: 72,
+    bodyScore: 15,
+    headScore: -45,
+    bodyDamage: 35,
+    headDamage: 65,
+    imageUrl: null,
+    fireSoundUrl: null,
+    reloadSoundUrl: null,
   },
 };
 
@@ -48,40 +104,40 @@ export interface GunAnchor {
   sy: number; // shell ejection port Y
 }
 
-// Preloaded photorealistic transparent FPS weapon viewmodel sprites.
-const pistolImg = new Image();
-pistolImg.src = "/weapons/pistol.png";
-const sniperImg = new Image();
-sniperImg.src = "/weapons/sniper.png";
+// Preload sprite images for weapons that define imageUrl.
+const imgCache: Partial<Record<Weapon, HTMLImageElement>> = {};
+for (const id of WEAPON_ORDER) {
+  const url = WEAPON_STATS[id].imageUrl;
+  if (url) {
+    const img = new Image();
+    img.src = url;
+    imgCache[id] = img;
+  }
+}
 
 // Draws the photorealistic M9 tactical pistol viewmodel with recoil kick & ADS raise.
 export function drawPistol(
   g: CanvasRenderingContext2D,
   w: number,
   h: number,
-  kick: number, // 0..1 recoil kick
-  adsAmt: number, // 0..1 ADS transition
+  kick: number,
+  adsAmt: number,
   swayX: number,
   swayY: number
 ): GunAnchor {
-  if (!pistolImg.complete || !pistolImg.naturalWidth) {
+  const pistolImg = imgCache.pistol;
+  if (!pistolImg || !pistolImg.complete || !pistolImg.naturalWidth) {
     return { mx: w * 0.56, my: h * 0.62, sx: w * 0.62, sy: h * 0.68 };
   }
 
-  const iw = pistolImg.naturalWidth; // 621
-  const ih = pistolImg.naturalHeight; // 411
-  const aspect = ih / iw;
-
-  // Responsive FPS sizing: looks bold on both mobile portrait & desktop landscape.
+  const aspect = pistolImg.naturalHeight / pistolImg.naturalWidth;
   const isPortrait = h > w;
   const dw = Math.min(w * (isPortrait ? 0.72 : 0.42), h * 0.78);
   const dh = dw * aspect;
 
-  // Anchor bottom-right corner slightly off-screen so sleeve never floats mid-air.
   const x = w - dw * (0.86 + adsAmt * 0.24) + swayX + kick * 10;
   const y = h - dh * (0.88 + adsAmt * 0.14) + swayY + kick * 18;
 
-  // Pivot around the wrist/grip area so recoil pitches the muzzle upward realistically.
   const px = x + dw * 0.68;
   const py = y + dh * 0.78;
 
@@ -96,7 +152,6 @@ export function drawPistol(
   g.drawImage(pistolImg, x, y, dw, dh);
   g.shadowBlur = 0;
 
-  // Warm barrel light bounce when firing
   if (kick > 0.45) {
     const glow = (kick - 0.45) / 0.55;
     const gx = x + dw * 0.06;
@@ -121,27 +176,22 @@ export function drawSniper(
   g: CanvasRenderingContext2D,
   w: number,
   h: number,
-  kick: number, // 0..1 recoil kick
-  boltProg: number, // 0..1 bolt cycle progress
+  kick: number,
+  boltProg: number,
   swayX: number,
   swayY: number
 ): GunAnchor {
-  if (!sniperImg.complete || !sniperImg.naturalWidth) {
+  const sniperImg = imgCache.sniper;
+  if (!sniperImg || !sniperImg.complete || !sniperImg.naturalWidth) {
     return { mx: w * 0.42, my: h * 0.58, sx: w * 0.58, sy: h * 0.65 };
   }
 
-  const iw = sniperImg.naturalWidth; // 960
-  const ih = sniperImg.naturalHeight; // 454
-  const aspect = ih / iw;
-
+  const aspect = sniperImg.naturalHeight / sniperImg.naturalWidth;
   const isPortrait = h > w;
   const dw = Math.min(w * (isPortrait ? 1.05 : 0.64), h * 1.18);
   const dh = dw * aspect;
 
-  // Bolt cycle subtle mechanical jolt
   const boltJolt = Math.sin(boltProg * Math.PI) * 10;
-
-  // Anchor slightly past bottom-right so stock & camo sleeve run seamlessly off-screen.
   const x = w - dw * 0.90 + swayX + kick * 24 + boltJolt * 0.5;
   const y = h - dh * 0.86 + swayY + kick * 22 + boltJolt;
 
@@ -177,6 +227,63 @@ export function drawSniper(
   return { mx: mxPt.x, my: mxPt.y, sx: sxPt.x, sy: sxPt.y };
 }
 
+// Clean stylized fallback viewmodel for expandable weapons (burst / plasma) until custom PNGs are added.
+export function drawFallbackWeapon(
+  g: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  weapon: Weapon,
+  kick: number,
+  adsAmt: number,
+  swayX: number,
+  swayY: number
+): GunAnchor {
+  const custom = imgCache[weapon];
+  if (custom && custom.complete && custom.naturalWidth) {
+    const aspect = custom.naturalHeight / custom.naturalWidth;
+    const dw = Math.min(w * 0.55, h * 0.9);
+    const dh = dw * aspect;
+    const x = w - dw * 0.88 + swayX + kick * 16;
+    const y = h - dh * 0.88 + swayY + kick * 18;
+    g.drawImage(custom, x, y, dw, dh);
+    return { mx: x + dw * 0.08, my: y + dh * 0.22, sx: x + dw * 0.42, sy: y + dh * 0.3 };
+  }
+
+  const accent = weapon === "plasma" ? "#22d3ee" : "#fbbf24";
+  const s = Math.max(0.75, Math.min(1.2, Math.min(w, h) / 600));
+  const baseX = w * (0.68 - adsAmt * 0.14) + swayX + kick * 14;
+  const baseY = h + 12 + swayY + kick * 20;
+
+  g.save();
+  g.translate(baseX, baseY);
+  g.scale(s, s);
+  g.rotate(-0.16 + adsAmt * 0.08 - kick * 0.1);
+
+  g.fillStyle = "#0f172a";
+  g.strokeStyle = "#475569";
+  g.lineWidth = 2;
+  g.fillRect(-26, -240, 52, 250);
+  g.strokeRect(-26, -240, 52, 250);
+
+  // Barrel shroud
+  g.fillStyle = "#1e293b";
+  g.fillRect(-14, -320, 28, 90);
+
+  // Glowing accent strip / energy core
+  g.fillStyle = accent;
+  g.shadowColor = accent;
+  g.shadowBlur = 12;
+  g.fillRect(-5, -285, 10, 120);
+  g.shadowBlur = 0;
+
+  const m = g.getTransform();
+  g.restore();
+
+  const mxPt = new DOMPoint(0, -326).matrixTransform(m);
+  const sxPt = new DOMPoint(26, -165).matrixTransform(m);
+  return { mx: mxPt.x, my: mxPt.y, sx: sxPt.x, sy: sxPt.y };
+}
+
 // Draws the crisp circular mil-dot tactical Sniper Scope lens when scoped in (ADS).
 export function drawSniperScope(g: CanvasRenderingContext2D, w: number, h: number, amt: number) {
   const cx = w / 2;
@@ -186,14 +293,12 @@ export function drawSniperScope(g: CanvasRenderingContext2D, w: number, h: numbe
   g.save();
   g.globalAlpha = Math.min(1, amt * 1.15);
 
-  // Dark opaque scope housing outside lens
   g.fillStyle = "rgba(2,6,23,0.96)";
   g.beginPath();
   g.rect(-12, -12, w + 24, h + 24);
   g.arc(cx, cy, r, 0, Math.PI * 2, true);
   g.fill("evenodd");
 
-  // Inner edge shadow inside lens
   const edgeGrad = g.createRadialGradient(cx, cy, r * 0.78, cx, cy, r);
   edgeGrad.addColorStop(0, "rgba(0,0,0,0)");
   edgeGrad.addColorStop(1, "rgba(0,0,0,0.78)");
@@ -202,7 +307,6 @@ export function drawSniperScope(g: CanvasRenderingContext2D, w: number, h: numbe
   g.arc(cx, cy, r, 0, Math.PI * 2);
   g.fill();
 
-  // Scope outer metallic ring
   g.strokeStyle = "#1e293b";
   g.lineWidth = 12;
   g.beginPath();
@@ -214,7 +318,6 @@ export function drawSniperScope(g: CanvasRenderingContext2D, w: number, h: numbe
   g.arc(cx, cy, r, 0, Math.PI * 2);
   g.stroke();
 
-  // Fine crosshair lines across lens
   g.strokeStyle = "rgba(15,23,42,0.9)";
   g.lineWidth = 1.4;
   g.beginPath();
@@ -222,7 +325,6 @@ export function drawSniperScope(g: CanvasRenderingContext2D, w: number, h: numbe
   g.moveTo(cx, cy - r); g.lineTo(cx, cy + r);
   g.stroke();
 
-  // Bold outer stadia bars
   g.strokeStyle = "#020617";
   g.lineWidth = 4.5;
   g.beginPath();
@@ -231,7 +333,6 @@ export function drawSniperScope(g: CanvasRenderingContext2D, w: number, h: numbe
   g.moveTo(cx, cy + r * 0.44); g.lineTo(cx, cy + r);
   g.stroke();
 
-  // Mil-dot hash marks for rangefinding
   g.strokeStyle = "rgba(15,23,42,0.92)";
   g.fillStyle = "rgba(15,23,42,0.95)";
   g.lineWidth = 1.6;
@@ -247,7 +348,6 @@ export function drawSniperScope(g: CanvasRenderingContext2D, w: number, h: numbe
     g.stroke();
   }
 
-  // Crisp illuminated red center dot
   g.fillStyle = "#f43f5e";
   g.shadowColor = "#f43f5e";
   g.shadowBlur = 8;
@@ -256,7 +356,6 @@ export function drawSniperScope(g: CanvasRenderingContext2D, w: number, h: numbe
   g.fill();
   g.shadowBlur = 0;
 
-  // Lens readout
   g.fillStyle = "rgba(34,211,238,0.85)";
   g.font = "bold 11px monospace";
   g.textAlign = "center";

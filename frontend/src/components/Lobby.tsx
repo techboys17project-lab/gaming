@@ -8,12 +8,14 @@ interface Props {
   room: string;
   name: string;
   color: Color;
+  coins: number;
   fullscreen: boolean;
   setName(n: string): void;
   setColor(c: Color): void;
   join(c: string, autoCoop?: boolean): void;
   leave(): void;
   send(m: object): void;
+  onOpenArmory(): void;
   onFullscreen(): void;
 }
 
@@ -185,6 +187,19 @@ export default function Lobby(p: Props) {
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Coins + Armory Store button (like Warzone top-right) */}
+            <button
+              onClick={p.onOpenArmory}
+              title="Open Armory / Gun Store"
+              className="flex items-center gap-1.5 rounded-md border border-amber-400/50 bg-slate-950/70 px-2.5 py-1.5 text-xs font-black backdrop-blur-md transition hover:border-amber-300 hover:bg-amber-400/15"
+            >
+              <span className="grid h-4 w-4 place-items-center rounded-full bg-amber-400 text-[10px] font-black text-slate-950">
+                $
+              </span>
+              <span className="font-mono text-amber-200">{p.coins}</span>
+              <span className="ml-0.5 text-[10px] uppercase tracking-wider text-slate-300">Armory</span>
+            </button>
+
             {/* Compact operator pill */}
             <button
               onClick={() => selectTab("profile")}

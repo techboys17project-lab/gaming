@@ -8,7 +8,9 @@ from fastapi.staticfiles import StaticFiles
 COOLDOWN, SHIELD, MAX_HP, MAX_AMMO, RELOAD = 0.25, 2.0, 100, 12, 1.2
 WEAPONS = {
     "pistol": {"cooldown": 0.25, "reload": 1.2, "body_damage": 20, "head_damage": 40, "body_score": 5, "head_score": -30},
-    "sniper": {"cooldown": 2.0,  "reload": 5.0, "body_damage": 45, "head_damage": 80, "body_score": 20, "head_score": -60},
+    "sniper": {"cooldown": 1.0,  "reload": 5.0, "body_damage": 45, "head_damage": 80, "body_score": 20, "head_score": -60},
+    "burst":  {"cooldown": 0.32, "reload": 1.8, "body_damage": 25, "head_damage": 50, "body_score": 10, "head_score": -35},
+    "plasma": {"cooldown": 0.55, "reload": 2.2, "body_damage": 35, "head_damage": 65, "body_score": 15, "head_score": -45},
 }
 DURATION = int(os.getenv("MATCH_SECONDS", "180"))
 TTL, COLORS = 600, ("cyan", "magenta", "amber", "lime")
@@ -133,11 +135,11 @@ class Room:
                 p.ammo -= 1; p.last_fire = p.shot = now
                 p.shot_weapon = weapon; p.last_cooldown = cd
                 s.dirty = True
-                # Validate optional target_id on fire event (reject self-hits or unknown IDs).
+                # Validate optional target_id on fire event (reject self-hits, teammates, or unknown IDs).
                 raw_tid = m.get("target_id")
                 if raw_tid is not None and raw_tid != "":
                     vt = s.players.get(raw_tid) or next((pl for pl in s.players.values() if pl.pub == raw_tid), None)
-                    if vt is None or vt is p:
+                    if vt is None or vt is p or vt.color == p.color:
                         p.shot = 0
             else:
                 await s.send(p, {"type": "fire_blocked", "weapon": weapon,
@@ -162,6 +164,11 @@ class Room:
             t = s.players.get(target_id) or next((pl for pl in s.players.values() if pl.pub == target_id), None)
             # Strictly reject unknown IDs, self-hits, offline, dead, or shielded targets.
             if t is None or t is p or not t.ws or not t.hp or t.shield > now:
+                return
+            # Friendly Fire Protection: matching team color = safe non-damaging event.
+            if t.color == p.color:
+                p.shot = 0
+                await s.send(p, {"type": "friendly_fire", "target_id": t.pub})
                 return
             dmg = spec["head_damage"] if zone == "head" else spec["body_damage"]
             delta = spec["head_score"] if zone == "head" else spec["body_score"]

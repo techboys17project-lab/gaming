@@ -1,20 +1,61 @@
 import { MutableRefObject as Ref, useEffect, useRef, useState } from "react";
 import HUD from "./HUD";
 import SettingsModal from "./SettingsModal";
+import ArmoryModal from "./ArmoryModal";
+import { ArmoryState } from "../armory";
 import { startCamera, stopCamera, wake, unwake } from "../camera";
 import { sfx } from "../audio";
 import { DEFAULT_LAYOUT, loadSettings, saveSettings } from "../settings";
-import { drawPistol, drawSniper, drawSniperScope, GunAnchor, WEAPON_STATS } from "../weapons";
+import { drawFallbackWeapon, drawPistol, drawSniper, drawSniperScope, GunAnchor, WEAPON_STATS } from "../weapons";
 import { BtnPos, Color, ControlId, HEX, HitEvent, HitZone, HudSettings, Player, State, Weapon } from "../types";
 
 export interface Aim { yaw: number; pitch: number; rawYaw: number; rawPitch: number; yaw0: number; pitch0: number; gyro: boolean; }
-interface Props { state: State; me: Player; send(m: object): void; aim: Ref<Aim>; events: Ref<{ hit: number; damage: number }>; offset: Ref<number>; lastHit: HitEvent | null; onGyro(): void; onLeave(): void; }
+
+interface Props {
+  state: State;
+  me: Player;
+  armory: ArmoryState;
+  send(m: object): void;
+  aim: Ref<Aim>;
+  events: Ref<{ hit: number; damage: number }>;
+  offset: Ref<number>;
+  lastHit: HitEvent | null;
+  onBuyWeapon(w: Weapon): void;
+  onEquipWeapon(w: Weapon): void;
+  onEarnCoins(amount: number): void;
+  onGyro(): void;
+  onLeave(): void;
+}
 
 interface Shell { x: number; y: number; vx: number; vy: number; rot: number; vr: number; life: number; w: number; h: number; }
 interface Smoke { x: number; y: number; vx: number; vy: number; r: number; life: number; maxLife: number; }
-interface Tracer { x1: number; y1: number; x2: number; y2: number; life: number; maxLife: number; sniper: boolean; }
+interface Tracer { x1: number; y1: number; x2: number; y2: number; life: number; maxLife: number; sniper: boolean; color?: string; }
 interface FloatNum { x: number; y: number; text: string; color: string; born: number; dur: number; }
-interface PlayerTarget { id: string; x: number; bodyY: number; bodyW: number; bodyH: number; headY: number; headR: number; shield: boolean; }
+interface PlayerTarget { id: string; friendly: boolean; x: number; bodyY: number; bodyW: number; bodyH: number; headY: number; headR: number; shield: boolean; }
+
+interface SoloEnemy {
+  id: number;
+  kind: "robot" | "zombie";
+  yaw: number;
+  pitch: number;
+  hp: number;
+  maxHp: number;
+  ph: number;
+  speed: number;
+  dist: number; // 1.0 = far, 0.35 = close lunge (zombies)
+  flashUntil: number;
+}
+
+interface ProjectedEnemy {
+  id: number;
+  kind: "robot" | "zombie";
+  x: number;
+  bodyY: number;
+  bodyW: number;
+  bodyH: number;
+  headY: number;
+  headR: number;
+}
 
 const wrap = (d: number) => ((((d + 180) % 360) + 360) % 360) - 180;
 const HUES: Record<Color, [number, number]> = { cyan: [170, 205], magenta: [280, 335], amber: [28, 55], lime: [70, 140] };
@@ -50,6 +91,43 @@ function sampleZone(video: HTMLVideoElement, c: HTMLCanvasElement, own: Color, z
   return null;
 }
 
+function createSoloWave(wave: number, nextId: { current: number }): SoloEnemy[] {
+  const list: SoloEnemy[] = [];
+  const robotCount = Math.min(5, 1 + Math.floor((wave + 1) / 2));
+  const zombieCount = Math.min(8, 2 + wave);
+  for (let i = 0; i < robotCount; i++) {
+    nextId.current++;
+    list.push({
+      id: nextId.current,
+      kind: "robot",
+      yaw: (Math.random() - 0.5) * (wave < 2 ? 90 : 180),
+      pitch: -4 + Math.random() * 14,
+      hp: 100,
+      maxHp: 100,
+      ph: Math.random() * Math.PI * 2,
+      speed: 0.7 + Math.random() * 0.5 + wave * 0.05,
+      dist: 0.92,
+      flashUntil: 0,
+    });
+  }
+  for (let i = 0; i < zombieCount; i++) {
+    nextId.current++;
+    list.push({
+      id: nextId.current,
+      kind: "zombie",
+      yaw: (Math.random() - 0.5) * (wave < 2 ? 100 : 190),
+      pitch: -8 + Math.random() * 10,
+      hp: 60,
+      maxHp: 60,
+      ph: Math.random() * Math.PI * 2,
+      speed: 0.55 + Math.random() * 0.45,
+      dist: 1.05 + Math.random() * 0.25,
+      flashUntil: 0,
+    });
+  }
+  return list;
+}
+
 export default function ArenaCanvas(props: Props) {
   const video = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -59,16 +137,31 @@ export default function ArenaCanvas(props: Props) {
 
   const [camOn, setCamOn] = useState(true);
   const [hasCam, setHasCam] = useState(false);
+  const [nightVision, setNightVision] = useState(false);
   const [settings, setSettings] = useState<HudSettings>(() => loadSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [armoryOpen, setArmoryOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [ads, setAds] = useState(false);
-  const [weapon, setWeapon] = useState<Weapon>("pistol");
+  const [weapon, setWeapon] = useState<Weapon>(props.armory.equipped);
   const [lockedId, setLockedId] = useState<string>("");
   const [reticleZone, setReticleZone] = useState<HitZone>("body");
+  const [friendlyMsg, setFriendlyMsg] = useState<string | null>(null);
+  const [soloWave, setSoloWave] = useState(1);
+  const [soloScore, setSoloScore] = useState(0);
+  const [waveBreak, setWaveBreak] = useState(false);
 
-  const opponents = props.state.players.filter(p => p.id !== props.me.id && p.online && p.hp > 0);
-  const fallbackCandidates = opponents.length ? opponents : props.state.players.filter(p => p.id !== props.me.id);
+  // Sync equipped weapon when bought/equipped from Armory modal.
+  useEffect(() => {
+    setWeapon(props.armory.equipped);
+  }, [props.armory.equipped]);
+
+  // Friendly fire guard: teammates (matching team color) are NEVER hostile lock-on candidates.
+  const hostileOnline = props.state.players.filter(
+    p => p.id !== props.me.id && p.color !== props.me.color && p.online && p.hp > 0
+  );
+  const hostileAll = props.state.players.filter(p => p.id !== props.me.id && p.color !== props.me.color);
+  const fallbackCandidates = hostileOnline.length ? hostileOnline : hostileAll;
   const lockedTarget =
     props.state.mode === "pvp"
       ? fallbackCandidates.find(p => p.id === lockedId) ?? fallbackCandidates[0] ?? null
@@ -78,7 +171,7 @@ export default function ArenaCanvas(props: Props) {
   settingsRef.current = settings;
   const adsRef = useRef(false);
   adsRef.current = ads;
-  const weaponRef = useRef<Weapon>("pistol");
+  const weaponRef = useRef<Weapon>(weapon);
   weaponRef.current = weapon;
   const lockedTargetRef = useRef<Player | null>(null);
   lockedTargetRef.current = lockedTarget;
@@ -87,17 +180,24 @@ export default function ArenaCanvas(props: Props) {
   const zoomCur = useRef(1);
   const holdTimer = useRef<number | null>(null);
   const modalRef = useRef(false);
-  modalRef.current = settingsOpen || editing;
+  modalRef.current = settingsOpen || editing || armoryOpen;
   const anchorRef = useRef<GunAnchor>({ mx: 300, my: 400, sx: 320, sy: 420 });
   const swayRef = useRef({ x: 0, y: 0, lastYaw: 0, lastPitch: 0 });
+  const friendlyTimer = useRef<number | null>(null);
+  const soloIdSeq = useRef(0);
+  const soloEnemiesRef = useRef<SoloEnemy[]>([]);
+  const soloWaveRef = useRef(1);
+  const waveBreakRef = useRef(false);
+  waveBreakRef.current = waveBreak;
+  const soloBreakTimer = useRef<number | null>(null);
 
   const fx = useRef({
     shot: 0,
     shotCooldown: 0,
     shotWeapon: "pistol" as Weapon,
     ammo: props.me.ammo,
-    targets: [] as { id: number; x: number; y: number; r: number }[],
     playerTargets: [] as PlayerTarget[],
+    soloProjected: [] as ProjectedEnemy[],
     targetFlash: {} as Record<string, number>,
     floats: [] as FloatNum[],
     shells: [] as Shell[],
@@ -107,6 +207,26 @@ export default function ArenaCanvas(props: Props) {
   const seenHitId = useRef("");
   useEffect(() => { fx.current.ammo = props.me.ammo; }, [props.me]);
   useEffect(() => { saveSettings(settings); }, [settings]);
+
+  // Initialize solo Robots & Zombies wave when entering Single-Player mode.
+  useEffect(() => {
+    if (props.state.mode !== "coop") return;
+    soloWaveRef.current = 1;
+    setSoloWave(1);
+    setSoloScore(0);
+    setWaveBreak(false);
+    soloEnemiesRef.current = createSoloWave(1, soloIdSeq);
+    return () => {
+      if (soloBreakTimer.current !== null) window.clearTimeout(soloBreakTimer.current);
+    };
+  }, [props.state.mode]);
+
+  const showFriendlyWarning = (msg = "ALLY • NO DAMAGE") => {
+    setFriendlyMsg(msg);
+    sfx.friendly();
+    if (friendlyTimer.current !== null) window.clearTimeout(friendlyTimer.current);
+    friendlyTimer.current = window.setTimeout(() => setFriendlyMsg(null), 1100);
+  };
 
   // Spawn one floating raw signed number (+5, +20, -30, -60) per unique hit event id.
   useEffect(() => {
@@ -142,7 +262,12 @@ export default function ArenaCanvas(props: Props) {
     }
   };
   useEffect(() => stopAutoFire, []);
-  useEffect(() => { if (!props.me.hp || settingsOpen || editing) { stopAutoFire(); if (!props.me.hp) setAds(false); } }, [props.me.hp, settingsOpen, editing]);
+  useEffect(() => {
+    if (!props.me.hp || settingsOpen || editing || armoryOpen) {
+      stopAutoFire();
+      if (!props.me.hp) setAds(false);
+    }
+  }, [props.me.hp, settingsOpen, editing, armoryOpen]);
 
   useEffect(() => {
     let dead = false;
@@ -177,7 +302,6 @@ export default function ArenaCanvas(props: Props) {
       const wep = weaponRef.current;
       const stats = WEAPON_STATS[wep];
 
-      // Smooth ADS zoom transition for both video feed and AR projection.
       const zTarget = adsRef.current ? stats.adsZoom : 1;
       zoomCur.current += (zTarget - zoomCur.current) * Math.min(1, dt * 14);
       const z = zoomCur.current;
@@ -198,7 +322,6 @@ export default function ArenaCanvas(props: Props) {
       const shake = adsRef.current ? shakeAmt * 0.55 : shakeAmt;
       g.save(); g.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
 
-      // Update gentle weapon sway from aim velocity + breathing bob
       const sw = swayRef.current;
       const dyaw = wrap(a.yaw - sw.lastYaw);
       const dpitch = a.pitch - sw.lastPitch;
@@ -218,33 +341,136 @@ export default function ArenaCanvas(props: Props) {
       }
 
       const t = Date.now() / 1000 + offset.current;
-      fx.current.targets = [];
       fx.current.playerTargets = [];
+      fx.current.soloProjected = [];
       let near: { dy: number; label: string } | null = null;
-      for (const d of state.drones) {
-        const dy = wrap(d.yaw + 12 * Math.sin(t * 0.8 + d.ph) - a.yaw);
-        const dp = d.pitch + 6 * Math.sin(t * 1.3 + d.ph) - a.pitch;
-        if (!near || Math.abs(dy) < Math.abs(near.dy)) near = { dy, label: "DRONE" };
-        if (Math.abs(dy) > 65 || Math.abs(dp) > 65) continue;
-        const x = cx + Math.tan(dy * rad) * f, y = cy - Math.tan(dp * rad) * f;
-        const r = Math.max(30, Math.min(w, h) * 0.09) * z;
-        fx.current.targets.push({ id: d.id, x, y, r });
-        g.strokeStyle = d.hp > 1 ? "#fbbf24" : "#e879f9"; g.shadowColor = g.strokeStyle; g.shadowBlur = 16; g.lineWidth = 3;
-        g.beginPath(); g.ellipse(x, y, r, r * 0.45, 0, 0, 7); g.stroke();
-        g.beginPath(); g.arc(x, y, r * 0.25, 0, 7); g.stroke();
-        line(x - r, y - r * 0.55, x - r * 0.5, y - r * 0.25); line(x + r, y - r * 0.55, x + r * 0.5, y - r * 0.25);
-        g.shadowBlur = 0;
+
+      // Single-Player Overhaul: Robots & Zombies (replaces old drones).
+      if (state.mode === "coop" && state.state === "PLAYING" && !waveBreakRef.current) {
+        for (const en of soloEnemiesRef.current) {
+          // Robots strafe steadily laterally; Zombies shamble & lunge closer.
+          if (en.kind === "robot") {
+            en.yaw = wrap(en.yaw + Math.sin(t * en.speed + en.ph) * 24 * dt);
+          } else {
+            en.yaw = wrap(en.yaw + Math.sin(t * 0.9 + en.ph) * 10 * dt);
+            en.dist = Math.max(0.46, en.dist - dt * 0.045);
+          }
+          const dy = wrap(en.yaw - a.yaw);
+          const dp = en.pitch - a.pitch;
+          if (!near || Math.abs(dy) < Math.abs(near.dy)) {
+            near = { dy, label: en.kind === "robot" ? "ROBOT" : "ZOMBIE" };
+          }
+          if (Math.abs(dy) > 65 || Math.abs(dp) > 65) continue;
+
+          const x = cx + Math.tan(dy * rad) * f;
+          const bodyY = cy - Math.tan(dp * rad) * f;
+          const scale = (1 / en.dist) * z;
+          const unit = Math.max(24, Math.min(w, h) * 0.075) * scale;
+          const bodyW = en.kind === "robot" ? unit * 1.1 : unit * 0.9;
+          const bodyH = en.kind === "robot" ? unit * 1.55 : unit * 1.45;
+          const headR = en.kind === "robot" ? unit * 0.34 : unit * 0.32;
+          const headY = bodyY - bodyH * 0.5 - headR * 0.85;
+          fx.current.soloProjected.push({ id: en.id, kind: en.kind, x, bodyY, bodyW, bodyH, headY, headR });
+
+          const flashed = en.flashUntil > now;
+          g.save();
+          if (en.kind === "robot") {
+            // Armored metallic cyan/amber Robot silhouette
+            g.fillStyle = flashed ? "rgba(244,63,94,0.65)" : "rgba(15,23,42,0.82)";
+            g.strokeStyle = flashed ? "#f43f5e" : "#22d3ee";
+            g.shadowColor = g.strokeStyle;
+            g.shadowBlur = flashed ? 22 : 12;
+            g.lineWidth = 2.5;
+            // Torso armor
+            g.beginPath();
+            g.roundRect(x - bodyW / 2, bodyY - bodyH / 2, bodyW, bodyH, 6);
+            g.fill();
+            g.stroke();
+            // Shoulder pauldrons
+            g.fillRect(x - bodyW * 0.65, bodyY - bodyH * 0.45, bodyW * 0.22, bodyH * 0.32);
+            g.fillRect(x + bodyW * 0.43, bodyY - bodyH * 0.45, bodyW * 0.22, bodyH * 0.32);
+            // Chest core glow
+            g.fillStyle = flashed ? "#fff" : "#fbbf24";
+            g.beginPath();
+            g.arc(x, bodyY - bodyH * 0.08, unit * 0.16, 0, Math.PI * 2);
+            g.fill();
+            // Helmet head
+            g.fillStyle = flashed ? "rgba(244,63,94,0.7)" : "rgba(30,41,59,0.92)";
+            g.strokeStyle = flashed ? "#f43f5e" : "#fbbf24";
+            g.beginPath();
+            g.roundRect(x - headR, headY - headR, headR * 2, headR * 1.9, 5);
+            g.fill();
+            g.stroke();
+            // Visor slit
+            g.fillStyle = flashed ? "#fff" : "#22d3ee";
+            g.fillRect(x - headR * 0.65, headY - headR * 0.15, headR * 1.3, headR * 0.34);
+          } else {
+            // Eerie green/crimson Zombie silhouette
+            const sway = Math.sin(t * 4.5 + en.ph) * unit * 0.08;
+            g.fillStyle = flashed ? "rgba(244,63,94,0.65)" : "rgba(20,83,45,0.78)";
+            g.strokeStyle = flashed ? "#f43f5e" : "#a3e635";
+            g.shadowColor = g.strokeStyle;
+            g.shadowBlur = flashed ? 20 : 10;
+            g.lineWidth = 2.2;
+            // Hunched body
+            g.beginPath();
+            g.roundRect(x - bodyW / 2 + sway, bodyY - bodyH / 2, bodyW, bodyH, unit * 0.3);
+            g.fill();
+            g.stroke();
+            // Outstretched lunging arms
+            g.lineWidth = Math.max(4, unit * 0.18);
+            g.strokeStyle = flashed ? "#f43f5e" : "#4d7c0f";
+            g.beginPath();
+            g.moveTo(x - bodyW * 0.45 + sway, bodyY - bodyH * 0.25);
+            g.lineTo(x - bodyW * 0.8 + sway, bodyY - bodyH * 0.05);
+            g.moveTo(x + bodyW * 0.45 + sway, bodyY - bodyH * 0.25);
+            g.lineTo(x + bodyW * 0.8 + sway, bodyY - bodyH * 0.05);
+            g.stroke();
+            // Head
+            g.lineWidth = 2.2;
+            g.fillStyle = flashed ? "rgba(244,63,94,0.72)" : "rgba(54,83,20,0.9)";
+            g.strokeStyle = flashed ? "#f43f5e" : "#a3e635";
+            g.beginPath();
+            g.arc(x + sway, headY, headR, 0, Math.PI * 2);
+            g.fill();
+            g.stroke();
+            // Glowing crimson eyes
+            g.fillStyle = "#f43f5e";
+            g.beginPath();
+            g.arc(x - headR * 0.32 + sway, headY - headR * 0.1, Math.max(2, headR * 0.16), 0, Math.PI * 2);
+            g.arc(x + headR * 0.32 + sway, headY - headR * 0.1, Math.max(2, headR * 0.16), 0, Math.PI * 2);
+            g.fill();
+          }
+          g.shadowBlur = 0;
+
+          // Compact HP bar
+          const barW = bodyW * 1.1;
+          const barY = headY - headR - 12;
+          g.fillStyle = "rgba(15,23,42,0.8)";
+          g.fillRect(x - barW / 2, barY, barW, 4);
+          g.fillStyle = en.kind === "robot" ? "#22d3ee" : "#a3e635";
+          g.fillRect(x - barW / 2, barY, barW * Math.max(0, en.hp / en.maxHp), 4);
+          g.fillStyle = "#f8fafc";
+          g.font = "bold 10px system-ui";
+          g.textAlign = "center";
+          g.fillText(en.kind === "robot" ? "ROBOT" : "ZOMBIE", x, barY - 3);
+          g.restore();
+        }
       }
 
+      // PvP room players (with Friendly Fire / Teammate indicator!)
       if (state.mode === "pvp") {
         for (const pl of state.players) {
           if (pl.id === me.id || !pl.online || pl.hp <= 0) continue;
+          const friendly = pl.color === me.color;
           const baseYaw = pl.yaw ?? 0;
           const basePitch = pl.pitch ?? 0;
           const ph = pl.ph ?? 0;
           const dy = wrap(baseYaw + 10 * Math.sin(t * 0.55 + ph) - a.yaw);
           const dp = basePitch + 3 * Math.sin(t * 0.9 + ph) - a.pitch;
-          if (!near || Math.abs(dy) < Math.abs(near.dy)) near = { dy, label: pl.name.toUpperCase() };
+          if (!friendly && (!near || Math.abs(dy) < Math.abs(near.dy))) {
+            near = { dy, label: pl.name.toUpperCase() };
+          }
           if (Math.abs(dy) > 65 || Math.abs(dp) > 65) continue;
           const x = cx + Math.tan(dy * rad) * f;
           const bodyY = cy - Math.tan(dp * rad) * f;
@@ -253,60 +479,73 @@ export default function ArenaCanvas(props: Props) {
           const bodyH = unit * 1.45;
           const headR = unit * 0.34;
           const headY = bodyY - bodyH * 0.5 - headR * 0.85;
-          fx.current.playerTargets.push({ id: pl.id, x, bodyY, bodyW, bodyH, headY, headR, shield: pl.shield });
+          fx.current.playerTargets.push({ id: pl.id, friendly, x, bodyY, bodyW, bodyH, headY, headR, shield: pl.shield });
 
           const col = HEX[pl.color];
-          const isLocked = lockedTargetRef.current?.id === pl.id;
-          const flashed = (fx.current.targetFlash[pl.id] ?? 0) > now;
+          const isLocked = !friendly && lockedTargetRef.current?.id === pl.id;
+          const flashed = !friendly && (fx.current.targetFlash[pl.id] ?? 0) > now;
           g.save();
-          g.strokeStyle = flashed ? "#f43f5e" : pl.shield ? "#38bdf8" : col;
-          g.fillStyle = flashed ? "rgba(244,63,94,0.45)" : isLocked ? "rgba(15,23,42,0.52)" : "rgba(2,6,23,0.42)";
-          g.shadowColor = g.strokeStyle;
-          g.shadowBlur = flashed ? 22 : isLocked ? 18 : 12;
-          g.lineWidth = isLocked ? 3.5 : 2.5;
-          // Body hitbox
+          if (friendly) {
+            g.setLineDash([5, 4]);
+            g.strokeStyle = "#34d399";
+            g.fillStyle = "rgba(16,185,129,0.16)";
+            g.lineWidth = 2;
+          } else {
+            g.strokeStyle = flashed ? "#f43f5e" : pl.shield ? "#38bdf8" : col;
+            g.fillStyle = flashed ? "rgba(244,63,94,0.45)" : isLocked ? "rgba(15,23,42,0.52)" : "rgba(2,6,23,0.42)";
+            g.shadowColor = g.strokeStyle;
+            g.shadowBlur = flashed ? 22 : isLocked ? 18 : 12;
+            g.lineWidth = isLocked ? 3.5 : 2.5;
+          }
           g.beginPath();
           g.roundRect(x - bodyW / 2, bodyY - bodyH / 2, bodyW, bodyH, unit * 0.22);
           g.fill();
           g.stroke();
-          // Head hitbox
           g.beginPath();
           g.arc(x, headY, headR, 0, Math.PI * 2);
           g.fill();
           g.stroke();
+          g.setLineDash([]);
           g.shadowBlur = 0;
 
-          // Label + HP bar above head
           const barW = bodyW * 1.15;
           const barY = headY - headR - 14;
           g.fillStyle = "rgba(15,23,42,0.8)";
           g.fillRect(x - barW / 2, barY, barW, 5);
-          g.fillStyle = pl.shield ? "#38bdf8" : col;
+          g.fillStyle = friendly ? "#34d399" : pl.shield ? "#38bdf8" : col;
           g.fillRect(x - barW / 2, barY, barW * Math.max(0, Math.min(1, pl.hp / 100)), 5);
-          g.fillStyle = "#f8fafc";
+          g.fillStyle = friendly ? "#6ee7b7" : "#f8fafc";
           g.font = "bold 12px system-ui";
           g.textAlign = "center";
-          g.fillText(`${pl.name}${pl.shield ? " [SHD]" : ""}`, x, barY - 4);
+          g.fillText(friendly ? `${pl.name} [ALLY]` : `${pl.name}${pl.shield ? " [SHD]" : ""}`, x, barY - 4);
           g.restore();
         }
       }
 
-      const hasVisible = fx.current.targets.length > 0 || fx.current.playerTargets.length > 0;
+      const hasVisible = fx.current.soloProjected.length > 0 || fx.current.playerTargets.some(p => !p.friendly);
       if (near && !hasVisible) {
         g.fillStyle = "#fbbf24"; g.font = "bold 16px system-ui"; g.textAlign = "center";
         g.fillText(near.dy < 0 ? `◀ ${near.label}` : `${near.label} ▶`, near.dy < 0 ? 72 : w - 72, cy);
       }
 
       // Periodically update local reticle zone indicator (projected hitbox first, vision fallback).
-      if (state.mode === "pvp" && now - lastZoneCheck.current > 120) {
+      if (now - lastZoneCheck.current > 120) {
         lastZoneCheck.current = now;
         let nextZone: HitZone | null = null;
-        for (const pt of fx.current.playerTargets) {
-          if (Math.hypot(cx - pt.x, cy - pt.headY) <= pt.headR) { nextZone = "head"; break; }
-          if (Math.abs(cx - pt.x) <= pt.bodyW / 2 && Math.abs(cy - pt.bodyY) <= pt.bodyH / 2) { nextZone = "body"; break; }
-        }
-        if (!nextZone && video.current) {
-          nextZone = sampleZone(video.current, off.current, me.color, zoomCur.current);
+        if (state.mode === "pvp") {
+          for (const pt of fx.current.playerTargets) {
+            if (pt.friendly) continue;
+            if (Math.hypot(cx - pt.x, cy - pt.headY) <= pt.headR) { nextZone = "head"; break; }
+            if (Math.abs(cx - pt.x) <= pt.bodyW / 2 && Math.abs(cy - pt.bodyY) <= pt.bodyH / 2) { nextZone = "body"; break; }
+          }
+          if (!nextZone && video.current) {
+            nextZone = sampleZone(video.current, off.current, me.color, zoomCur.current);
+          }
+        } else {
+          for (const en of fx.current.soloProjected) {
+            if (Math.hypot(cx - en.x, cy - en.headY) <= en.headR) { nextZone = "head"; break; }
+            if (Math.abs(cx - en.x) <= en.bodyW / 2 && Math.abs(cy - en.bodyY) <= en.bodyH / 2) { nextZone = "body"; break; }
+          }
         }
         const resolved: HitZone = nextZone ?? "body";
         if (resolved !== zoneRef.current) {
@@ -315,26 +554,23 @@ export default function ArenaCanvas(props: Props) {
         }
       }
 
-      // Bullet tracers & sniper vapor trails (replaces old sci-fi lasers!)
+      // Bullet tracers & vapor trails
       for (let i = fx.current.tracers.length - 1; i >= 0; i--) {
         const tr = fx.current.tracers[i];
         tr.life -= dt;
         if (tr.life <= 0) { fx.current.tracers.splice(i, 1); continue; }
         const alpha = tr.life / tr.maxLife;
         if (tr.sniper) {
-          // Lingering supersonic white vapor trail
           g.strokeStyle = `rgba(226,232,240,${0.48 * alpha})`;
           g.lineWidth = 4.5 * alpha + 1;
           line(tr.x1, tr.y1, tr.x2, tr.y2);
-          // Bright golden core streak
           if (alpha > 0.65) {
             g.strokeStyle = `rgba(254,240,138,${(alpha - 0.65) / 0.35})`;
             g.lineWidth = 2.5;
             line(tr.x1, tr.y1, tr.x2, tr.y2);
           }
         } else {
-          // Crisp fast ballistic pistol tracer streak
-          g.strokeStyle = `rgba(253,224,71,${alpha * 0.9})`;
+          g.strokeStyle = tr.color ? tr.color : `rgba(253,224,71,${alpha * 0.9})`;
           g.lineWidth = 2.4 * alpha;
           line(tr.x1, tr.y1, tr.x2, tr.y2);
           g.strokeStyle = `rgba(255,255,255,${alpha})`;
@@ -343,7 +579,7 @@ export default function ArenaCanvas(props: Props) {
         }
       }
 
-      // Smoke puffs rising from barrel
+      // Smoke puffs
       for (let i = fx.current.smokes.length - 1; i >= 0; i--) {
         const sm = fx.current.smokes[i];
         sm.life -= dt;
@@ -358,7 +594,7 @@ export default function ArenaCanvas(props: Props) {
         g.fill();
       }
 
-      // Brass shell casings ejecting with spin & gravity
+      // Brass shell casings
       for (let i = fx.current.shells.length - 1; i >= 0; i--) {
         const sh = fx.current.shells[i];
         sh.life -= dt;
@@ -378,10 +614,10 @@ export default function ArenaCanvas(props: Props) {
         g.restore();
       }
 
-      const adsAmt = Math.max(0, Math.min(1, (z - 1) / (stats.adsZoom - 1)));
+      const adsAmt = Math.max(0, Math.min(1, (z - 1) / Math.max(0.1, stats.adsZoom - 1)));
       const sniperScoped = wep === "sniper" && adsAmt > 0.35;
 
-      // First-person weapon model (hidden while looking through sniper lens)
+      // First-person weapon viewmodel
       if (!sniperScoped) {
         const boltProg =
           wep === "sniper" && fx.current.shotWeapon === "sniper" && age > 350 && age < 860
@@ -391,10 +627,11 @@ export default function ArenaCanvas(props: Props) {
         const anchor =
           wep === "sniper"
             ? drawSniper(g, w, h, gunKick, boltProg, sw.x + bobX, sw.y + bobY)
-            : drawPistol(g, w, h, gunKick, adsAmt, sw.x + bobX, sw.y + bobY);
+            : wep === "pistol"
+              ? drawPistol(g, w, h, gunKick, adsAmt, sw.x + bobX, sw.y + bobY)
+              : drawFallbackWeapon(g, w, h, wep, gunKick, adsAmt, sw.x + bobX, sw.y + bobY);
         anchorRef.current = anchor;
 
-        // Muzzle flash burst right at the barrel tip!
         if (age < 75 && fx.current.shotWeapon === wep) {
           const fa = 1 - age / 75;
           const fr = shotStats.flashSize * (0.7 + fa * 0.6);
@@ -404,31 +641,19 @@ export default function ArenaCanvas(props: Props) {
           g.rotate((now * 0.05) % Math.PI);
           const fg = g.createRadialGradient(0, 0, 2, 0, 0, fr);
           fg.addColorStop(0, `rgba(255,255,255,${fa})`);
-          fg.addColorStop(0.35, `rgba(253,224,71,${fa * 0.9})`);
-          fg.addColorStop(0.7, `rgba(249,115,22,${fa * 0.55})`);
+          fg.addColorStop(0.35, wep === "plasma" ? `rgba(34,211,238,${fa * 0.9})` : `rgba(253,224,71,${fa * 0.9})`);
+          fg.addColorStop(0.7, wep === "plasma" ? `rgba(56,189,248,${fa * 0.55})` : `rgba(249,115,22,${fa * 0.55})`);
           fg.addColorStop(1, "rgba(249,115,22,0)");
           g.fillStyle = fg;
           g.beginPath();
           g.arc(0, 0, fr, 0, Math.PI * 2);
           g.fill();
-          // Jagged muzzle flare spikes
-          g.fillStyle = `rgba(254,249,195,${fa * 0.9})`;
-          for (let i = 0; i < 6; i++) {
-            g.rotate(Math.PI / 3);
-            g.beginPath();
-            g.moveTo(0, -4);
-            g.lineTo(fr * (0.65 + (i % 2) * 0.35), 0);
-            g.lineTo(0, 4);
-            g.closePath();
-            g.fill();
-          }
           g.restore();
         }
       } else {
         anchorRef.current = { mx: cx, my: h * 0.88, sx: cx + 40, sy: h * 0.8 };
       }
 
-      // Scope overlay for Sniper ADS, subtle vignette ring for Pistol ADS
       if (sniperScoped) {
         drawSniperScope(g, w, h, adsAmt);
       } else {
@@ -440,7 +665,6 @@ export default function ArenaCanvas(props: Props) {
           g.fillStyle = grad; g.fillRect(-10, -10, w + 20, h + 20);
         }
 
-        // Crosshair (custom style, color, and tightens during ADS)
         const chColor =
           cfg.crosshairColor === "cyan" ? "#22d3ee"
             : cfg.crosshairColor === "lime" ? "#a3e635"
@@ -517,19 +741,19 @@ export default function ArenaCanvas(props: Props) {
   }, []);
 
   const selectWeapon = (w: Weapon) => {
-    if (w === weaponRef.current) return;
+    if (w === weaponRef.current || !props.armory.owned.includes(w)) return;
     setWeapon(w);
+    props.onEquipWeapon(w);
     sfx.switchWeapon();
   };
 
   const cycleTarget = () => {
     const { state, me } = live.current;
-    const alive = state.players.filter(p => p.id !== me.id && p.online && p.hp > 0);
-    const list = alive.length ? alive : state.players.filter(p => p.id !== me.id);
+    const alive = state.players.filter(p => p.id !== me.id && p.color !== me.color && p.online && p.hp > 0);
+    const list = alive.length ? alive : state.players.filter(p => p.id !== me.id && p.color !== me.color);
     if (!list.length) return;
     const idx = list.findIndex(p => p.id === lockedTargetRef.current?.id);
-    const next = list[(idx + 1) % list.length];
-    setLockedId(next.id);
+    setLockedId(list[(idx + 1) % list.length].id);
   };
 
   const reload = () => {
@@ -538,11 +762,19 @@ export default function ArenaCanvas(props: Props) {
     sfx.reload(weaponRef.current); send({ type: "reload", weapon: weaponRef.current });
   };
 
+  const startNextSoloWave = () => {
+    const next = soloWaveRef.current + 1;
+    soloWaveRef.current = next;
+    setSoloWave(next);
+    setWaveBreak(false);
+    soloEnemiesRef.current = createSoloWave(next, soloIdSeq);
+  };
+
   const fire = () => {
-    const { me, send, state } = live.current, now = performance.now();
+    const { me, send, state, events, onEarnCoins } = live.current, now = performance.now();
     const wep = weaponRef.current;
     const stats = WEAPON_STATS[wep];
-    if (modalRef.current || state.state !== "PLAYING" || !me.hp || me.reloading) return;
+    if (modalRef.current || waveBreakRef.current || state.state !== "PLAYING" || !me.hp || me.reloading) return;
     if (now - fx.current.shot < fx.current.shotCooldown) return;
     if (fx.current.ammo <= 0) { sfx.empty(); return reload(); }
     fx.current.ammo--;
@@ -550,12 +782,9 @@ export default function ArenaCanvas(props: Props) {
     fx.current.shotCooldown = stats.cooldown;
     fx.current.shotWeapon = wep;
 
-    // Realistic gunshot audio + haptic kick
-    if (wep === "sniper") sfx.sniper();
-    else sfx.pistol();
+    sfx.fire(wep);
     navigator.vibrate?.(wep === "sniper" ? 85 : 35);
 
-    // Spawn bullet tracer, smoke puffs, and brass shell casing
     const cx = canvas.current!.clientWidth / 2;
     const cy = canvas.current!.clientHeight / 2;
     const { mx, my, sx, sy } = anchorRef.current;
@@ -564,6 +793,7 @@ export default function ArenaCanvas(props: Props) {
       life: wep === "sniper" ? 0.38 : 0.085,
       maxLife: wep === "sniper" ? 0.38 : 0.085,
       sniper: wep === "sniper",
+      color: wep === "plasma" ? "rgba(34,211,238,0.9)" : undefined,
     });
     for (let i = 0; i < (wep === "sniper" ? 4 : 2); i++) {
       fx.current.smokes.push({
@@ -576,8 +806,8 @@ export default function ArenaCanvas(props: Props) {
         maxLife: wep === "sniper" ? 0.6 : 0.36,
       });
     }
-    const shellDelay = wep === "sniper" ? 420 : 0;
     const spawnShell = () => {
+      if (wep === "plasma") return;
       fx.current.shells.push({
         x: sx, y: sy,
         vx: 150 + Math.random() * 90,
@@ -589,30 +819,68 @@ export default function ArenaCanvas(props: Props) {
         h: wep === "sniper" ? 4.5 : 3.5,
       });
     };
-    if (shellDelay) window.setTimeout(spawnShell, shellDelay);
+    if (wep === "sniper") window.setTimeout(spawnShell, 420);
     else spawnShell();
 
     if (state.mode === "coop") {
       send({ type: "fire", weapon: wep });
-      const d = fx.current.targets.find(d => Math.abs(d.x - cx) < d.r && Math.abs(d.y - cy) < d.r * 0.7);
-      if (d) send({ type: "drone_kill", drone: d.id });
-    } else {
-      let targetId: string | undefined;
-      let zone: HitZone = zoneRef.current;
-      // 1) Direct reticle hit on a projected opponent hitbox
-      for (const pt of fx.current.playerTargets) {
-        if (Math.hypot(cx - pt.x, cy - pt.headY) <= pt.headR) {
-          targetId = pt.id;
-          zone = "head";
-          break;
+      // Hit detection against solo Robots & Zombies (head vs body)
+      let hitProj: ProjectedEnemy | null = null;
+      let hitZone: HitZone = "body";
+      for (const pe of fx.current.soloProjected) {
+        if (Math.hypot(cx - pe.x, cy - pe.headY) <= pe.headR) {
+          hitProj = pe; hitZone = "head"; break;
         }
-        if (Math.abs(cx - pt.x) <= pt.bodyW / 2 && Math.abs(cy - pt.bodyY) <= pt.bodyH / 2) {
-          targetId = pt.id;
-          zone = "body";
-          break;
+        if (Math.abs(cx - pe.x) <= pe.bodyW / 2 && Math.abs(cy - pe.bodyY) <= pe.bodyH / 2) {
+          hitProj = pe; hitZone = "body"; break;
         }
       }
-      // 2) Lock-on fallback from room players (never invent player_id from camera vision)
+      if (hitProj) {
+        const en = soloEnemiesRef.current.find(e => e.id === hitProj!.id);
+        if (en) {
+          const dmg = hitZone === "head" ? stats.headDamage : stats.bodyDamage;
+          const delta = hitZone === "head" ? stats.headScore : stats.bodyScore;
+          en.hp -= dmg;
+          en.flashUntil = now + 220;
+          events.current.hit = now;
+          sfx.hit();
+          setSoloScore(prev => prev + delta);
+          fx.current.floats.push({
+            x: hitProj.x + (Math.random() - 0.5) * 14,
+            y: hitZone === "head" ? hitProj.headY - hitProj.headR : hitProj.bodyY - 12,
+            text: `${delta >= 0 ? "+" : ""}${delta}`,
+            color: delta >= 0 ? "#34d399" : "#f43f5e",
+            born: now,
+            dur: 900,
+          });
+          if (en.hp <= 0) {
+            soloEnemiesRef.current = soloEnemiesRef.current.filter(e => e.id !== en.id);
+            const rewardCoins = en.kind === "robot" ? 50 : 25;
+            onEarnCoins(rewardCoins);
+            if (!soloEnemiesRef.current.length) {
+              setWaveBreak(true);
+            }
+          }
+        }
+      }
+    } else {
+      // PvP: check friendly fire first!
+      let directTarget: PlayerTarget | null = null;
+      let zone: HitZone = zoneRef.current;
+      for (const pt of fx.current.playerTargets) {
+        if (Math.hypot(cx - pt.x, cy - pt.headY) <= pt.headR) {
+          directTarget = pt; zone = "head"; break;
+        }
+        if (Math.abs(cx - pt.x) <= pt.bodyW / 2 && Math.abs(cy - pt.bodyY) <= pt.bodyH / 2) {
+          directTarget = pt; zone = "body"; break;
+        }
+      }
+      if (directTarget?.friendly) {
+        showFriendlyWarning("ALLY • NO DAMAGE");
+        return;
+      }
+
+      let targetId = directTarget?.id;
       if (!targetId && lockedTargetRef.current) {
         targetId = lockedTargetRef.current.id;
         const visionZone = video.current ? sampleZone(video.current, off.current, me.color, zoomCur.current) : null;
@@ -642,14 +910,16 @@ export default function ArenaCanvas(props: Props) {
   useEffect(() => {
     const keyDown = (e: KeyboardEvent) => {
       if (modalRef.current) {
-        if (e.code === "Escape") { setSettingsOpen(false); setEditing(false); }
+        if (e.code === "Escape") { setSettingsOpen(false); setEditing(false); setArmoryOpen(false); }
         return;
       }
       if (e.code === "Space") { e.preventDefault(); fire(); }
       if (e.code === "KeyR") reload();
-      if (e.code === "Digit1") selectWeapon("pistol");
-      if (e.code === "Digit2") selectWeapon("sniper");
-      if (e.code === "KeyQ") selectWeapon(weaponRef.current === "pistol" ? "sniper" : "pistol");
+      if (e.code === "KeyN") setNightVision(v => !v);
+      if (e.code === "Digit1" && props.armory.owned[0]) selectWeapon(props.armory.owned[0]);
+      if (e.code === "Digit2" && props.armory.owned[1]) selectWeapon(props.armory.owned[1]);
+      if (e.code === "Digit3" && props.armory.owned[2]) selectWeapon(props.armory.owned[2]);
+      if (e.code === "Digit4" && props.armory.owned[3]) selectWeapon(props.armory.owned[3]);
       if (e.code === "Tab" || e.code === "KeyT") { e.preventDefault(); cycleTarget(); }
       if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
         if (settingsRef.current.adsMode === "hold") setAds(true);
@@ -662,7 +932,7 @@ export default function ArenaCanvas(props: Props) {
     window.addEventListener("keydown", keyDown);
     window.addEventListener("keyup", keyUp);
     return () => { window.removeEventListener("keydown", keyDown); window.removeEventListener("keyup", keyUp); };
-  }, []);
+  }, [props.armory.owned]);
 
   const drag = (e: React.PointerEvent) => {
     const a = props.aim.current;
@@ -702,8 +972,23 @@ export default function ArenaCanvas(props: Props) {
         muted
         playsInline
         autoPlay
-        className={`absolute inset-0 h-full w-full origin-center object-cover ${hasCam ? "" : "hidden"}`}
+        style={
+          nightVision
+            ? { filter: "brightness(1.65) contrast(1.38) saturate(0.28) hue-rotate(88deg) sepia(0.25)" }
+            : undefined
+        }
+        className={`absolute inset-0 h-full w-full origin-center object-cover transition-[filter] duration-200 ${hasCam ? "" : "hidden"}`}
       />
+      {/* Night Vision subtle green/cyan phosphor tint & vignette */}
+      {nightVision && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              "radial-gradient(circle at center, rgba(16,185,129,0.08) 0%, rgba(6,78,59,0.32) 72%, rgba(2,6,23,0.72) 100%)",
+          }}
+        />
+      )}
       <canvas
         ref={canvas}
         onPointerMove={drag}
@@ -724,13 +1009,20 @@ export default function ArenaCanvas(props: Props) {
         ads={ads}
         editing={editing}
         weapon={weapon}
+        ownedWeapons={props.armory.owned}
+        soloWave={soloWave}
+        soloScore={soloScore}
+        coins={props.armory.coins}
+        nightVision={nightVision}
         lockedTarget={lockedTarget}
         targetCount={fallbackCandidates.length}
         reticleZone={reticleZone}
         lastHitSummary={lastHitSummary}
+        friendlyMsg={friendlyMsg}
         settings={settings}
         onSelectWeapon={selectWeapon}
         onCycleTarget={cycleTarget}
+        onToggleNightVision={() => setNightVision(v => !v)}
         onFireDown={handleFireDown}
         onFireUp={stopAutoFire}
         onAdsDown={handleAdsDown}
@@ -742,6 +1034,42 @@ export default function ArenaCanvas(props: Props) {
         onResetLayout={resetLayout}
         onDoneEditing={() => setEditing(false)}
       />
+
+      {/* Between-wave Armory break overlay in Single-Player */}
+      {waveBreak && props.state.mode === "coop" && !armoryOpen && !settingsOpen && (
+        <div className="pointer-events-auto fixed inset-0 z-30 grid place-items-center bg-slate-950/60 p-4 backdrop-blur-sm">
+          <div className="glass flex w-full max-w-sm flex-col items-center gap-3 p-5 text-center">
+            <div className="text-xs font-black uppercase tracking-[0.25em] text-emerald-300">
+              Wave {soloWave} Cleared!
+            </div>
+            <div className="font-mono text-2xl font-black text-amber-300">${props.armory.coins} Coins</div>
+            <div className="flex w-full gap-2">
+              <button
+                onClick={() => setArmoryOpen(true)}
+                className="flex-1 rounded-xl border border-amber-400/60 bg-amber-400/15 py-2.5 text-xs font-black uppercase tracking-wider text-amber-200 hover:bg-amber-400/25"
+              >
+                Armory
+              </button>
+              <button
+                onClick={startNextSoloWave}
+                className="flex-1 rounded-xl bg-red-600 py-2.5 text-xs font-black uppercase tracking-wider text-white hover:bg-red-500"
+              >
+                Next Wave
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {armoryOpen && (
+        <ArmoryModal
+          armory={props.armory}
+          onBuy={props.onBuyWeapon}
+          onEquip={props.onEquipWeapon}
+          onClose={() => setArmoryOpen(false)}
+        />
+      )}
+
       {settingsOpen && (
         <SettingsModal
           settings={settings}

@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { BtnPos, ControlId, HEX, HitZone, HudSettings, Player, State, Weapon } from "../types";
+import { WEAPON_STATS } from "../weapons";
 
 interface Props {
   state: State;
@@ -7,13 +8,20 @@ interface Props {
   ads: boolean;
   editing: boolean;
   weapon: Weapon;
+  ownedWeapons: Weapon[];
+  soloWave: number;
+  soloScore: number;
+  coins: number;
+  nightVision: boolean;
   lockedTarget: Player | null;
   targetCount: number;
   reticleZone: HitZone;
   lastHitSummary: string | null;
+  friendlyMsg: string | null;
   settings: HudSettings;
   onSelectWeapon(w: Weapon): void;
   onCycleTarget(): void;
+  onToggleNightVision(): void;
   onFireDown(): void;
   onFireUp(): void;
   onAdsDown(): void;
@@ -68,6 +76,14 @@ const RecenterIcon = () => (
   </svg>
 );
 
+const NvgIcon = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-5 w-5" aria-hidden="true">
+    <circle cx="7.5" cy="13" r="3.5" />
+    <circle cx="16.5" cy="13" r="3.5" />
+    <path d="M11 13h2M4 11l2-4h12l2 4" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
 export default function HUD(p: Props) {
   const { state, me, settings, editing } = p;
   const t = Math.ceil(state.left);
@@ -105,13 +121,14 @@ export default function HUD(p: Props) {
   const hpPct = Math.max(0, Math.min(100, me.hp));
   const lowHp = hpPct > 0 && hpPct <= 30;
   const teamColor = HEX[me.color];
+  const displayScore = state.mode === "coop" ? p.soloScore : me.score;
 
   return (
     <div ref={rootRef} className={`pointer-events-none absolute inset-0 overflow-hidden ${lowHp ? "low-hp" : ""}`}>
       {/* Top tactical bar */}
       <div className="safe absolute inset-x-0 top-0 flex items-start justify-between gap-2">
         {/* Player HP */}
-        <div className="tac-pill min-w-[126px] max-w-[168px] overflow-hidden px-2.5 py-1.5">
+        <div className="tac-pill min-w-[120px] max-w-[164px] overflow-hidden px-2.5 py-1.5">
           <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-black tracking-wide">
             <span className="truncate" style={{ color: teamColor }}>
               {me.name}
@@ -138,16 +155,31 @@ export default function HUD(p: Props) {
             {Math.floor(t / 60)}:{String(t % 60).padStart(2, "0")}
           </span>
           <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-300">
-            {state.mode === "coop" ? `W${state.wave}` : "PvP"}
+            {state.mode === "coop" ? `W${p.soloWave}` : "PvP"}
           </span>
         </div>
 
-        {/* Score + Recenter + Settings */}
+        {/* Score + Coins + Night Vision + Recenter + Settings */}
         <div className="pointer-events-auto flex items-center gap-1.5">
           <div className="tac-pill px-2.5 py-1 text-right">
-            <div className="text-[9px] font-bold uppercase tracking-widest text-slate-400">Pts</div>
-            <div className="font-mono text-base font-black leading-none text-amber-300">{me.score}</div>
+            <div className="text-[9px] font-bold uppercase tracking-widest text-slate-400">
+              {state.mode === "coop" ? `$${p.coins}` : "Pts"}
+            </div>
+            <div className="font-mono text-base font-black leading-none text-amber-300">{displayScore}</div>
           </div>
+          <button
+            onPointerDown={e => { e.stopPropagation(); p.onToggleNightVision(); }}
+            aria-label="Toggle Night Vision"
+            aria-pressed={p.nightVision}
+            title="Night Vision"
+            className={`tac-btn h-10 w-10 border ${
+              p.nightVision
+                ? "border-emerald-400 bg-emerald-500/25 text-emerald-300 shadow-[0_0_16px_rgba(52,211,153,0.45)]"
+                : "border-slate-400/30 bg-slate-950/60 text-slate-100 hover:border-emerald-400/60 hover:text-emerald-300"
+            }`}
+          >
+            <NvgIcon />
+          </button>
           <button
             onPointerDown={e => { e.stopPropagation(); p.onRecenter(); }}
             aria-label="Recenter aim"
@@ -186,12 +218,17 @@ export default function HUD(p: Props) {
         </div>
       )}
 
-      {/* ADS active pill + PvP Locked Target badge */}
-      {!editing && (p.ads || (state.mode === "pvp" && p.lockedTarget)) && (
+      {/* ADS active pill + Night Vision tag + PvP Locked Target badge */}
+      {!editing && (p.ads || p.nightVision || (state.mode === "pvp" && p.lockedTarget)) && (
         <div className="pointer-events-auto absolute left-1/2 top-16 flex -translate-x-1/2 items-center gap-1.5">
+          {p.nightVision && (
+            <div className="pointer-events-none rounded-full border border-emerald-400/50 bg-emerald-950/60 px-2 py-0.5 text-[9px] font-black tracking-widest text-emerald-300">
+              NVG ON
+            </div>
+          )}
           {p.ads && (
             <div className="pointer-events-none rounded-full border border-cyan-400/50 bg-cyan-950/50 px-2.5 py-0.5 text-[10px] font-black tracking-widest text-cyan-200">
-              {p.weapon === "sniper" ? "SCOPE 3.0×" : "ADS 1.5×"}
+              {WEAPON_STATS[p.weapon].adsZoom.toFixed(1)}×
             </div>
           )}
           {state.mode === "pvp" && p.lockedTarget && (
@@ -220,10 +257,14 @@ export default function HUD(p: Props) {
         </div>
       )}
 
-      {/* Minimal unboxed single-line last-hit summary */}
-      {!editing && state.mode === "pvp" && p.lastHitSummary && (
-        <div className="pointer-events-none absolute left-1/2 top-24 -translate-x-1/2 whitespace-nowrap text-xs font-bold tracking-wide text-slate-100 [text-shadow:0_2px_6px_rgba(0,0,0,0.85)]">
-          {p.lastHitSummary}
+      {/* Minimal unboxed single-line last-hit or friendly-fire message */}
+      {!editing && (p.friendlyMsg || (state.mode === "pvp" && p.lastHitSummary)) && (
+        <div
+          className={`pointer-events-none absolute left-1/2 top-24 -translate-x-1/2 whitespace-nowrap text-xs font-bold tracking-wide [text-shadow:0_2px_6px_rgba(0,0,0,0.85)] ${
+            p.friendlyMsg ? "text-emerald-300" : "text-slate-100"
+          }`}
+        >
+          {p.friendlyMsg ?? p.lastHitSummary}
         </div>
       )}
 
@@ -363,7 +404,7 @@ export default function HUD(p: Props) {
         <div className="tac-pill flex flex-col items-center gap-1 px-3.5 py-1.5">
           <div className="flex items-center gap-2">
             <span className="text-[10px] font-black uppercase tracking-widest text-cyan-300">
-              {p.weapon}
+              {WEAPON_STATS[p.weapon].label}
             </span>
             <span className={`font-mono text-base font-black leading-none ${me.ammo <= 3 ? "text-rose-400" : "text-white"}`}>
               {me.reloading ? "RELOAD" : me.ammo}
@@ -387,36 +428,24 @@ export default function HUD(p: Props) {
             ))}
           </div>
         </div>
-        {!editing && (
-          <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-slate-400/25 bg-slate-950/65 p-1 backdrop-blur-md">
-            {(["pistol", "sniper"] as Weapon[]).map((w, idx) => (
+        {!editing && p.ownedWeapons.length > 1 && (
+          <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-slate-400/25 bg-slate-950/65 p-1 backdrop-blur-md">
+            {p.ownedWeapons.map((w, idx) => (
               <button
                 key={w}
                 onPointerDown={e => { e.preventDefault(); e.stopPropagation(); p.onSelectWeapon(w); }}
-                className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-black uppercase tracking-wider transition ${
+                className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wider transition ${
                   p.weapon === w
                     ? "bg-amber-400 text-slate-950 shadow-[0_0_12px_rgba(251,191,36,0.45)]"
                     : "text-slate-300 hover:text-white"
                 }`}
               >
                 <span className="hidden text-[9px] opacity-65 md:inline">{idx + 1}</span>
-                {w === "pistol" ? (
-                  <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5" aria-hidden="true">
-                    <path d="M2 7h19v4h-4l-1 2h-3l1 6h-4l-1-6H5v-2H2V7Z" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-4" aria-hidden="true">
-                    <path d="M1 11h15V9h5v1h2v2h-2v1h-5v-1H8l-2 4H3l2-4H1v-1Zm7-4h6v1.5H8V7Z" />
-                  </svg>
-                )}
-                {w}
+                {w === "burst" ? "BURST" : w === "plasma" ? "PLASMA" : w.toUpperCase()}
               </button>
             ))}
           </div>
         )}
-        <div className="hidden text-[10px] font-semibold tracking-wide text-slate-300/70 md:block">
-          1/2/Q Switch · RMB/Shift Scope · Space Fire · R Reload
-        </div>
       </div>
     </div>
   );
