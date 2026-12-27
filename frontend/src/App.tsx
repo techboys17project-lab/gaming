@@ -4,6 +4,7 @@ import { sfx, unlock } from "./audio";
 import { enterFullscreenLandscape, isFullscreen, toggleFullscreenLandscape } from "./screen";
 import { State, Color } from "./types";
 import Lobby from "./components/Lobby";
+import SplashScreen from "./components/SplashScreen";
 import ArenaCanvas, { Aim } from "./components/ArenaCanvas";
 import Results from "./components/Results";
 
@@ -19,6 +20,7 @@ export default function App() {
   const [you, setYou] = useState("");
   const [status, setStatus] = useState("");
   const [fullscreen, setFullscreen] = useState(isFullscreen());
+  const [entered, setEntered] = useState(false);
   const [lastHit, setLastHit] = useState<HitEvent | null>(null);
   const youRef = useRef("");
   youRef.current = you;
@@ -143,8 +145,15 @@ export default function App() {
   const me = state?.players.find(p => p.id === you);
   const playing = state && me && (state.state === "COUNTDOWN" || state.state === "PLAYING");
 
+  const enterGame = () => {
+    unlock();
+    void enterFullscreenLandscape();
+    setEntered(true);
+  };
+
   return (
     <main className="h-full" onPointerDownCapture={onFirstInteract}>
+      {!entered && <SplashScreen onEnter={enterGame} />}
       {playing ? <ArenaCanvas state={state} me={me} send={send} aim={aim} events={events} offset={offset} lastHit={lastHit} onGyro={gyro} onLeave={leave} />
         : state?.state === "RESULTS" ? <Results state={state} you={you} send={send} onLeave={leave} />
         : <Lobby state={state} you={you} room={room} name={name} setName={setName} color={color} fullscreen={fullscreen}

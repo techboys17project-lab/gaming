@@ -176,7 +176,7 @@ export default function Lobby(p: Props) {
         <header className="flex items-start justify-between gap-3">
           <div className="leading-none">
             <h1 className="text-4xl font-black italic tracking-tighter text-white drop-shadow-[0_6px_22px_rgba(0,0,0,0.75)] sm:text-5xl">
-              LIGHT<span className="text-red-500">WARS</span>
+              WAR<span className="text-red-500">ZONE</span>
             </h1>
             <div className="mt-1 flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.26em] text-slate-300/85">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />

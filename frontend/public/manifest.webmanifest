@@ -1,6 +1,6 @@
 {
-  "name": "Light Wars AR",
-  "short_name": "Light Wars",
+  "name": "Warzone",
+  "short_name": "Warzone",
   "start_url": "/",
   "display": "fullscreen",
   "orientation": "landscape",
