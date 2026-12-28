@@ -66,6 +66,9 @@ const zombieImg = new Image();
 zombieImg.src = "/enemies/zombie.png"; // 1st image: 150 HP
 const robotImg = new Image();
 robotImg.src = "/enemies/robot.png";   // 2nd image: 300 HP
+// Preload Bomb Mode C4 sprite.
+const bombImg = new Image();
+bombImg.src = "/assets/bomb.png";
 
 // Local camera/vision helper: ONLY estimates whether a bright colored silhouette sits
 // in the upper ("head") or center ("body") reticle band. Never invents a player_id.
@@ -151,6 +154,7 @@ export default function ArenaCanvas(props: Props) {
   const [editing, setEditing] = useState(false);
   const [ads, setAds] = useState(false);
   const [weapon, setWeapon] = useState<Weapon>(props.armory.equipped);
+  const [bombEquipped, setBombEquipped] = useState(false);
   const [lockedId, setLockedId] = useState<string>("");
   const [reticleZone, setReticleZone] = useState<HitZone>("body");
   const [playerYaw, setPlayerYaw] = useState(0);
@@ -164,6 +168,18 @@ export default function ArenaCanvas(props: Props) {
   useEffect(() => {
     setWeapon(props.armory.equipped);
   }, [props.armory.equipped]);
+
+  // Auto-unequip bomb slot once planted, eliminated, or no longer carrier.
+  useEffect(() => {
+    const bs = props.state.bomb_state;
+    const stillCarrier =
+      props.state.mode === "bomb" &&
+      bs?.bomb_status === "unplanted" &&
+      bs?.carrier_id === props.me.id &&
+      props.me.alive !== false &&
+      props.me.hp > 0;
+    if (!stillCarrier && bombEquipped) setBombEquipped(false);
+  }, [props.state.mode, props.state.bomb_state?.bomb_status, props.state.bomb_state?.carrier_id, props.me.id, props.me.alive, props.me.hp, bombEquipped]);
 
   // Friendly fire guard: teammates (matching team in bomb mode, or matching color in pvp) are NEVER hostile.
   const isTeammate = (p: Player) =>
@@ -184,6 +200,8 @@ export default function ArenaCanvas(props: Props) {
   adsRef.current = ads;
   const weaponRef = useRef<Weapon>(weapon);
   weaponRef.current = weapon;
+  const bombEquippedRef = useRef(false);
+  bombEquippedRef.current = bombEquipped;
   const lockedTargetRef = useRef<Player | null>(null);
   lockedTargetRef.current = lockedTarget;
   const zoneRef = useRef<HitZone>("body");
@@ -456,6 +474,13 @@ export default function ArenaCanvas(props: Props) {
           g.stroke();
           g.setLineDash([]);
           g.shadowBlur = 0;
+          if (bs.bomb_status === "planted" && bombImg.complete && bombImg.naturalWidth > 0) {
+            const bSize = sr * 1.15;
+            const aspect = bombImg.naturalHeight / bombImg.naturalWidth;
+            const bw = bSize;
+            const bh = bw * aspect;
+            g.drawImage(bombImg, sx - bw / 2, sy - bh / 2, bw, bh);
+          }
           g.fillStyle = ringColor;
           g.font = "900 11px system-ui";
           g.textAlign = "center";
@@ -635,8 +660,28 @@ export default function ArenaCanvas(props: Props) {
       const adsAmt = Math.max(0, Math.min(1, (z - 1) / Math.max(0.1, stats.adsZoom - 1)));
       const sniperScoped = wep === "sniper" && adsAmt > 0.35;
 
-      // First-person weapon viewmodel
-      if (!sniperScoped) {
+      // First-person weapon viewmodel (or held C4 bomb when carrier selects bomb slot)
+      const holdingBomb =
+        bombEquippedRef.current &&
+        state.mode === "bomb" &&
+        state.bomb_state?.bomb_status === "unplanted" &&
+        state.bomb_state?.carrier_id === me.id &&
+        me.alive !== false &&
+        me.hp > 0;
+      if (holdingBomb) {
+        if (bombImg.complete && bombImg.naturalWidth > 0) {
+          const bw = Math.min(w * 0.42, h * 0.52);
+          const bh = bw * (bombImg.naturalHeight / bombImg.naturalWidth);
+          const bx = cx - bw / 2 + sw.x * 0.7 + bobX;
+          const by = h - bh * 0.88 + sw.y * 0.7 + bobY;
+          g.save();
+          g.shadowColor = "rgba(0,0,0,0.65)";
+          g.shadowBlur = 22;
+          g.drawImage(bombImg, bx, by, bw, bh);
+          g.restore();
+        }
+        anchorRef.current = { mx: cx, my: h * 0.72, sx: cx, sy: h * 0.72 };
+      } else if (!sniperScoped) {
         const boltProg =
           wep === "sniper" && fx.current.shotWeapon === "sniper" && age > 350 && age < 860
             ? Math.max(0, Math.min(1, (age - 350) / 510))
@@ -761,9 +806,24 @@ export default function ArenaCanvas(props: Props) {
   }, []);
 
   const selectWeapon = (w: Weapon) => {
+    setBombEquipped(false);
     if (w === weaponRef.current || !props.armory.owned.includes(w)) return;
     setWeapon(w);
     props.onEquipWeapon(w);
+    sfx.switchWeapon();
+  };
+
+  const selectBomb = () => {
+    const bs = live.current.state.bomb_state;
+    const isCarrier =
+      live.current.state.mode === "bomb" &&
+      bs?.bomb_status === "unplanted" &&
+      bs?.carrier_id === live.current.me.id &&
+      live.current.me.alive !== false &&
+      live.current.me.hp > 0;
+    if (!isCarrier) return;
+    setAds(false);
+    setBombEquipped(true);
     sfx.switchWeapon();
   };
 
@@ -795,7 +855,7 @@ export default function ArenaCanvas(props: Props) {
     const { me, send, state, events, onEarnCoins } = live.current, now = performance.now();
     const wep = weaponRef.current;
     const stats = WEAPON_STATS[wep];
-    if (modalRef.current || waveBreakRef.current || state.state !== "PLAYING" || !me.hp || me.alive === false || me.reloading) return;
+    if (modalRef.current || waveBreakRef.current || bombEquippedRef.current || state.state !== "PLAYING" || !me.hp || me.alive === false || me.reloading) return;
     if (now - fx.current.shot < fx.current.shotCooldown) return;
     if (fx.current.ammo <= 0) { sfx.empty(); return reload(); }
     fx.current.ammo--;
@@ -937,6 +997,10 @@ export default function ArenaCanvas(props: Props) {
       if (e.code === "Space") { e.preventDefault(); fire(); }
       if (e.code === "KeyR") reload();
       if (e.code === "KeyN") setNightVision(v => !v);
+      if (e.code === "KeyB") {
+        if (bombEquippedRef.current) setBombEquipped(false);
+        else selectBomb();
+      }
       if (e.code === "Digit1" && props.armory.owned[0]) selectWeapon(props.armory.owned[0]);
       if (e.code === "Digit2" && props.armory.owned[1]) selectWeapon(props.armory.owned[1]);
       if (e.code === "Digit3" && props.armory.owned[2]) selectWeapon(props.armory.owned[2]);
@@ -1040,6 +1104,7 @@ export default function ArenaCanvas(props: Props) {
         editing={editing}
         weapon={weapon}
         ownedWeapons={props.armory.owned}
+        bombEquipped={bombEquipped}
         soloWave={soloWave}
         soloScore={soloScore}
         coins={props.armory.coins}
@@ -1054,6 +1119,7 @@ export default function ArenaCanvas(props: Props) {
         friendlyMsg={friendlyMsg}
         settings={settings}
         onSelectWeapon={selectWeapon}
+        onSelectBomb={selectBomb}
         onCycleTarget={cycleTarget}
         onToggleNightVision={() => setNightVision(v => !v)}
         onOpenArmory={() => { setAds(false); stopAutoFire(); setArmoryOpen(true); }}

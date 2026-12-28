@@ -9,6 +9,7 @@ interface Props {
   editing: boolean;
   weapon: Weapon;
   ownedWeapons: Weapon[];
+  bombEquipped: boolean;
   soloWave: number;
   soloScore: number;
   coins: number;
@@ -23,6 +24,7 @@ interface Props {
   friendlyMsg: string | null;
   settings: HudSettings;
   onSelectWeapon(w: Weapon): void;
+  onSelectBomb(): void;
   onCycleTarget(): void;
   onToggleNightVision(): void;
   onOpenArmory(): void;
@@ -257,6 +259,7 @@ export default function HUD(p: Props) {
         <div className="pointer-events-auto absolute left-1/2 top-16 flex -translate-x-1/2 flex-col items-center gap-1.5">
           {bs.bomb_status === "planted" && bs.phase === "live" && (
             <div className="pointer-events-none flex items-center gap-2 rounded-full border border-red-500/80 bg-red-950/75 px-3.5 py-1 text-xs font-black tracking-widest text-red-200 shadow-[0_0_20px_rgba(239,68,68,0.45)] animate-pulse">
+              <img src="/assets/bomb.png" alt="Armed bomb" className="h-5 w-5 shrink-0 object-contain drop-shadow-[0_0_6px_rgba(244,63,94,0.85)]" />
               <span>BOMB</span>
               <span className="font-mono text-sm text-white">
                 {Math.floor(Math.ceil(bombLeft) / 60)}:{String(Math.ceil(bombLeft) % 60).padStart(2, "0")}
@@ -280,11 +283,12 @@ export default function HUD(p: Props) {
               {bs.bomb_status === "exploded" ? " • Exploded" : bs.bomb_status === "defused" ? " • Defused" : ""}
             </div>
           )}
-          {/* Minimal Bomb Carrier status message */}
+          {/* Minimal Bomb Carrier status message (clean bomb icon, no boxy border or pill) */}
           {bs.bomb_status === "unplanted" && bs.phase !== "round_over" && isAlive && (
             isCarrier ? (
-              <div className="pointer-events-none text-xs font-black uppercase tracking-[0.2em] text-amber-300 [text-shadow:0_2px_8px_rgba(0,0,0,0.9)]">
-                YOU HAVE BOMB
+              <div className="pointer-events-none flex items-center gap-1.5 text-xs font-black uppercase tracking-[0.2em] text-amber-300 [text-shadow:0_2px_8px_rgba(0,0,0,0.9)]">
+                <img src="/assets/bomb.png" alt="Bomb" className="h-6 w-6 shrink-0 object-contain drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]" />
+                <span>YOU HAVE BOMB</span>
               </div>
             ) : myTeam === "attackers" && carrierPlayer ? (
               <div className="pointer-events-none text-[11px] font-bold tracking-wide text-slate-200 [text-shadow:0_2px_6px_rgba(0,0,0,0.9)]">
@@ -429,9 +433,13 @@ export default function HUD(p: Props) {
                       <circle cx={sx} cy={sy} r="10" fill="none" stroke="#f43f5e" strokeWidth="2" className="animate-ping" />
                     )}
                     <circle cx={sx} cy={sy} r="6.5" fill={armed ? "rgba(244,63,94,0.35)" : "rgba(251,191,36,0.22)"} stroke={fill} strokeWidth="1.5" />
-                    <text x={sx} y={sy + 3} textAnchor="middle" fill="#fff" fontSize="8" fontWeight="900">
-                      {sp.id}
-                    </text>
+                    {armed ? (
+                      <image href="/assets/bomb.png" x={sx - 6} y={sy - 6} width="12" height="12" preserveAspectRatio="xMidYMid meet" />
+                    ) : (
+                      <text x={sx} y={sy + 3} textAnchor="middle" fill="#fff" fontSize="8" fontWeight="900">
+                        {sp.id}
+                      </text>
+                    )}
                   </g>
                 );
               })}
@@ -621,14 +629,14 @@ export default function HUD(p: Props) {
             ))}
           </div>
         </div>
-        {!editing && p.ownedWeapons.length > 1 && (
+        {!editing && (p.ownedWeapons.length > 1 || isCarrier) && (
           <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-slate-400/25 bg-slate-950/65 p-1 backdrop-blur-md">
             {p.ownedWeapons.map((w, idx) => (
               <button
                 key={w}
                 onPointerDown={e => { e.preventDefault(); e.stopPropagation(); p.onSelectWeapon(w); }}
                 className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wider transition ${
-                  p.weapon === w
+                  !p.bombEquipped && p.weapon === w
                     ? "bg-amber-400 text-slate-950 shadow-[0_0_12px_rgba(251,191,36,0.45)]"
                     : "text-slate-300 hover:text-white"
                 }`}
@@ -637,6 +645,19 @@ export default function HUD(p: Props) {
                 {w === "burst" ? "BURST" : w === "plasma" ? "PLASMA" : w.toUpperCase()}
               </button>
             ))}
+            {isCarrier && (
+              <button
+                onPointerDown={e => { e.preventDefault(); e.stopPropagation(); p.onSelectBomb(); }}
+                className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wider transition ${
+                  p.bombEquipped
+                    ? "bg-red-500 text-white shadow-[0_0_12px_rgba(239,68,68,0.6)]"
+                    : "text-amber-300 hover:text-white"
+                }`}
+              >
+                <img src="/assets/bomb.png" alt="" className="h-3.5 w-3.5 object-contain" />
+                <span>BOMB</span>
+              </button>
+            )}
           </div>
         )}
       </div>
