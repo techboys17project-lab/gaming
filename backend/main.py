@@ -12,8 +12,8 @@ WEAPONS = {
     "burst":  {"cooldown": 0.32, "reload": 1.8, "body_damage": 25, "head_damage": 50, "body_score": 10, "head_score": -35},
     "plasma": {"cooldown": 0.55, "reload": 2.2, "body_damage": 35, "head_damage": 65, "body_score": 15, "head_score": -45},
 }
-BUY_SECONDS, LIVE_SECONDS, BOMB_TIMER, ROUND_OVER_SECONDS = 8.0, 90.0, 25.0, 5.0
-PLANT_SECONDS, DEFUSE_SECONDS = 3.0, 4.0
+BUY_SECONDS, LIVE_SECONDS, BOMB_TIMER, ROUND_OVER_SECONDS = 8.0, 90.0, 300.0, 5.0
+PLANT_SECONDS, DEFUSE_SECONDS = 3.0, 8.0
 DURATION = int(os.getenv("MATCH_SECONDS", "180"))
 TTL, COLORS = 600, ("cyan", "magenta", "amber", "lime")
 

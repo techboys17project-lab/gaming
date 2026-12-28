@@ -164,11 +164,15 @@ export default function HUD(p: Props) {
         <div className="tac-pill flex items-center gap-2 px-3 py-1.5 text-center">
           {isBomb && bs ? (
             <>
-              <span className="font-mono text-sm font-black leading-none text-amber-300">{bs.wins.attack}</span>
-              <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-black uppercase tracking-wider text-slate-200">
-                R{bs.round_number}
+              <span className="font-mono text-xs font-black uppercase text-amber-300">
+                ATK {bs.wins.attack}
               </span>
-              <span className="font-mono text-sm font-black leading-none text-cyan-300">{bs.wins.defend}</span>
+              <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-black uppercase tracking-wider text-slate-200">
+                {myTeam === "attack" ? "ATTACKER" : "RESCUER"}
+              </span>
+              <span className="font-mono text-xs font-black uppercase text-cyan-300">
+                {bs.wins.defend} RSC
+              </span>
             </>
           ) : (
             <>
@@ -247,7 +251,9 @@ export default function HUD(p: Props) {
           {bs.bomb_status === "planted" && bs.phase === "live" && (
             <div className="pointer-events-none flex items-center gap-2 rounded-full border border-red-500/80 bg-red-950/75 px-3.5 py-1 text-xs font-black tracking-widest text-red-200 shadow-[0_0_20px_rgba(239,68,68,0.45)] animate-pulse">
               <span>BOMB</span>
-              <span className="font-mono text-sm text-white">{bombLeft.toFixed(1)}s</span>
+              <span className="font-mono text-sm text-white">
+                {Math.floor(Math.ceil(bombLeft) / 60)}:{String(Math.ceil(bombLeft) % 60).padStart(2, "0")}
+              </span>
             </div>
           )}
           {bs.phase === "buy" && (
@@ -263,8 +269,8 @@ export default function HUD(p: Props) {
           )}
           {bs.phase === "round_over" && (
             <div className="pointer-events-none rounded-full border border-white/20 bg-slate-950/80 px-3.5 py-1 text-xs font-black uppercase tracking-widest text-white backdrop-blur">
-              {bs.last_winner === "attack" ? "Attackers Win" : "Defenders Win"}
-              {bs.bomb_status === "exploded" ? " • Detonated" : bs.bomb_status === "defused" ? " • Defused" : ""}
+              {bs.last_winner === "attack" ? "Attacker Wins" : "Rescuer Wins"}
+              {bs.bomb_status === "exploded" ? " • Exploded" : bs.bomb_status === "defused" ? " • Defused" : ""}
             </div>
           )}
         </div>
