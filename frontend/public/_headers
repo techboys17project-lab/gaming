@@ -12,3 +12,6 @@
 
 /splash.jpg
   Cache-Control: public, max-age=604800
+
+/enemies/*
+  Cache-Control: public, max-age=604800

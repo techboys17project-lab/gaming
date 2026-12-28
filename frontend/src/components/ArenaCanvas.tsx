@@ -61,6 +61,12 @@ interface ProjectedEnemy {
 const wrap = (d: number) => ((((d + 180) % 360) + 360) % 360) - 180;
 const HUES: Record<Color, [number, number]> = { cyan: [170, 205], magenta: [280, 335], amber: [28, 55], lime: [70, 140] };
 
+// Preload transparent enemy sprites for Single-Player mode.
+const zombieImg = new Image();
+zombieImg.src = "/enemies/zombie.png"; // 1st image: 150 HP
+const robotImg = new Image();
+robotImg.src = "/enemies/robot.png";   // 2nd image: 300 HP
+
 // Local camera/vision helper: ONLY estimates whether a bright colored silhouette sits
 // in the upper ("head") or center ("body") reticle band. Never invents a player_id.
 function sampleZone(video: HTMLVideoElement, c: HTMLCanvasElement, own: Color, zoom: number): HitZone | null {
@@ -103,8 +109,8 @@ function createSoloWave(wave: number, nextId: { current: number }): SoloEnemy[] 
       kind: "robot",
       yaw: (Math.random() - 0.5) * (wave < 2 ? 90 : 180),
       pitch: -4 + Math.random() * 14,
-      hp: 100,
-      maxHp: 100,
+      hp: 300,
+      maxHp: 300,
       ph: Math.random() * Math.PI * 2,
       speed: 0.7 + Math.random() * 0.5 + wave * 0.05,
       dist: 0.92,
@@ -118,8 +124,8 @@ function createSoloWave(wave: number, nextId: { current: number }): SoloEnemy[] 
       kind: "zombie",
       yaw: (Math.random() - 0.5) * (wave < 2 ? 100 : 190),
       pitch: -8 + Math.random() * 10,
-      hp: 60,
-      maxHp: 60,
+      hp: 150,
+      maxHp: 150,
       ph: Math.random() * Math.PI * 2,
       speed: 0.55 + Math.random() * 0.45,
       dist: 1.05 + Math.random() * 0.25,
@@ -368,95 +374,54 @@ export default function ArenaCanvas(props: Props) {
           const x = cx + Math.tan(dy * rad) * f;
           const bodyY = cy - Math.tan(dp * rad) * f;
           const scale = (1 / en.dist) * z;
-          const unit = Math.max(24, Math.min(w, h) * 0.075) * scale;
-          const bodyW = en.kind === "robot" ? unit * 1.1 : unit * 0.9;
-          const bodyH = en.kind === "robot" ? unit * 1.55 : unit * 1.45;
-          const headR = en.kind === "robot" ? unit * 0.34 : unit * 0.32;
-          const headY = bodyY - bodyH * 0.5 - headR * 0.85;
-          fx.current.soloProjected.push({ id: en.id, kind: en.kind, x, bodyY, bodyW, bodyH, headY, headR });
+          const img = en.kind === "robot" ? robotImg : zombieImg;
+          const ready = img.complete && img.naturalWidth > 0;
+          const aspect = ready ? img.naturalWidth / img.naturalHeight : en.kind === "robot" ? 0.65 : 0.81;
+          const sprH = Math.max(96, Math.min(w, h) * (en.kind === "robot" ? 0.34 : 0.28)) * scale;
+          const sprW = sprH * aspect;
+          const sway = en.kind === "zombie" ? Math.sin(t * 4.2 + en.ph) * 5 : Math.sin(t * 2.0 + en.ph) * 2;
+          const topY = bodyY - sprH * 0.5;
+          // Hitboxes aligned to each sprite (upper head area vs lower body/torso).
+          const bodyW = sprW * (en.kind === "robot" ? 0.72 : 0.56);
+          const bodyH = sprH * (en.kind === "robot" ? 0.72 : 0.54);
+          const headR = sprW * (en.kind === "robot" ? 0.20 : 0.22);
+          const headY = topY + sprH * (en.kind === "robot" ? 0.16 : 0.21);
+          const drawBodyY = en.kind === "robot" ? topY + sprH * 0.58 : topY + sprH * 0.64;
+          fx.current.soloProjected.push({ id: en.id, kind: en.kind, x: x + sway, bodyY: drawBodyY, bodyW, bodyH, headY, headR });
 
           const flashed = en.flashUntil > now;
           g.save();
-          if (en.kind === "robot") {
-            // Armored metallic cyan/amber Robot silhouette
-            g.fillStyle = flashed ? "rgba(244,63,94,0.65)" : "rgba(15,23,42,0.82)";
-            g.strokeStyle = flashed ? "#f43f5e" : "#22d3ee";
-            g.shadowColor = g.strokeStyle;
-            g.shadowBlur = flashed ? 22 : 12;
-            g.lineWidth = 2.5;
-            // Torso armor
-            g.beginPath();
-            g.roundRect(x - bodyW / 2, bodyY - bodyH / 2, bodyW, bodyH, 6);
-            g.fill();
-            g.stroke();
-            // Shoulder pauldrons
-            g.fillRect(x - bodyW * 0.65, bodyY - bodyH * 0.45, bodyW * 0.22, bodyH * 0.32);
-            g.fillRect(x + bodyW * 0.43, bodyY - bodyH * 0.45, bodyW * 0.22, bodyH * 0.32);
-            // Chest core glow
-            g.fillStyle = flashed ? "#fff" : "#fbbf24";
-            g.beginPath();
-            g.arc(x, bodyY - bodyH * 0.08, unit * 0.16, 0, Math.PI * 2);
-            g.fill();
-            // Helmet head
-            g.fillStyle = flashed ? "rgba(244,63,94,0.7)" : "rgba(30,41,59,0.92)";
-            g.strokeStyle = flashed ? "#f43f5e" : "#fbbf24";
-            g.beginPath();
-            g.roundRect(x - headR, headY - headR, headR * 2, headR * 1.9, 5);
-            g.fill();
-            g.stroke();
-            // Visor slit
-            g.fillStyle = flashed ? "#fff" : "#22d3ee";
-            g.fillRect(x - headR * 0.65, headY - headR * 0.15, headR * 1.3, headR * 0.34);
+          if (ready) {
+            if (flashed) {
+              g.shadowColor = "#f43f5e";
+              g.shadowBlur = 24;
+              g.filter = "brightness(1.45) sepia(1) hue-rotate(-50deg) saturate(4.2)";
+            } else {
+              g.shadowColor = en.kind === "robot" ? "rgba(34,211,238,0.45)" : "rgba(163,230,53,0.45)";
+              g.shadowBlur = 12;
+            }
+            g.drawImage(img, x + sway - sprW / 2, topY, sprW, sprH);
+            g.filter = "none";
           } else {
-            // Eerie green/crimson Zombie silhouette
-            const sway = Math.sin(t * 4.5 + en.ph) * unit * 0.08;
-            g.fillStyle = flashed ? "rgba(244,63,94,0.65)" : "rgba(20,83,45,0.78)";
-            g.strokeStyle = flashed ? "#f43f5e" : "#a3e635";
-            g.shadowColor = g.strokeStyle;
-            g.shadowBlur = flashed ? 20 : 10;
-            g.lineWidth = 2.2;
-            // Hunched body
-            g.beginPath();
-            g.roundRect(x - bodyW / 2 + sway, bodyY - bodyH / 2, bodyW, bodyH, unit * 0.3);
-            g.fill();
-            g.stroke();
-            // Outstretched lunging arms
-            g.lineWidth = Math.max(4, unit * 0.18);
-            g.strokeStyle = flashed ? "#f43f5e" : "#4d7c0f";
-            g.beginPath();
-            g.moveTo(x - bodyW * 0.45 + sway, bodyY - bodyH * 0.25);
-            g.lineTo(x - bodyW * 0.8 + sway, bodyY - bodyH * 0.05);
-            g.moveTo(x + bodyW * 0.45 + sway, bodyY - bodyH * 0.25);
-            g.lineTo(x + bodyW * 0.8 + sway, bodyY - bodyH * 0.05);
-            g.stroke();
-            // Head
-            g.lineWidth = 2.2;
-            g.fillStyle = flashed ? "rgba(244,63,94,0.72)" : "rgba(54,83,20,0.9)";
-            g.strokeStyle = flashed ? "#f43f5e" : "#a3e635";
-            g.beginPath();
-            g.arc(x + sway, headY, headR, 0, Math.PI * 2);
-            g.fill();
-            g.stroke();
-            // Glowing crimson eyes
-            g.fillStyle = "#f43f5e";
-            g.beginPath();
-            g.arc(x - headR * 0.32 + sway, headY - headR * 0.1, Math.max(2, headR * 0.16), 0, Math.PI * 2);
-            g.arc(x + headR * 0.32 + sway, headY - headR * 0.1, Math.max(2, headR * 0.16), 0, Math.PI * 2);
-            g.fill();
+            g.fillStyle = en.kind === "robot" ? "rgba(34,211,238,0.35)" : "rgba(163,230,53,0.35)";
+            g.strokeStyle = flashed ? "#f43f5e" : en.kind === "robot" ? "#22d3ee" : "#a3e635";
+            g.lineWidth = 2.5;
+            g.fillRect(x + sway - bodyW / 2, topY, bodyW, sprH);
+            g.strokeRect(x + sway - bodyW / 2, topY, bodyW, sprH);
           }
           g.shadowBlur = 0;
 
-          // Compact HP bar
-          const barW = bodyW * 1.1;
-          const barY = headY - headR - 12;
-          g.fillStyle = "rgba(15,23,42,0.8)";
-          g.fillRect(x - barW / 2, barY, barW, 4);
-          g.fillStyle = en.kind === "robot" ? "#22d3ee" : "#a3e635";
-          g.fillRect(x - barW / 2, barY, barW * Math.max(0, en.hp / en.maxHp), 4);
+          // Compact HP bar with exact numeric HP (Zombie 150 / Robot 300)
+          const barW = Math.max(58, sprW * 0.68);
+          const barY = topY - 12;
+          g.fillStyle = "rgba(15,23,42,0.85)";
+          g.fillRect(x + sway - barW / 2, barY, barW, 5);
+          g.fillStyle = flashed ? "#f43f5e" : en.kind === "robot" ? "#22d3ee" : "#a3e635";
+          g.fillRect(x + sway - barW / 2, barY, barW * Math.max(0, en.hp / en.maxHp), 5);
           g.fillStyle = "#f8fafc";
           g.font = "bold 10px system-ui";
           g.textAlign = "center";
-          g.fillText(en.kind === "robot" ? "ROBOT" : "ZOMBIE", x, barY - 3);
+          g.fillText(`${en.kind === "robot" ? "ROBOT" : "ZOMBIE"} ${Math.max(0, en.hp)}/${en.maxHp}`, x + sway, barY - 4);
           g.restore();
         }
       }
