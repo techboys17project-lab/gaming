@@ -6,6 +6,7 @@ import { enterFullscreenLandscape, isFullscreen, toggleFullscreenLandscape } fro
 import { State, Color, Weapon } from "./types";
 import { WEAPON_STATS } from "./weapons";
 import Lobby from "./components/Lobby";
+import BombLobby from "./components/BombLobby";
 import SplashScreen from "./components/SplashScreen";
 import ArmoryModal from "./components/ArmoryModal";
 import ArenaCanvas, { Aim } from "./components/ArenaCanvas";
@@ -183,6 +184,7 @@ export default function App() {
   const send = (m: object) => net.current?.send(m);
   const me = state?.players.find(p => p.id === you);
   const playing = state && me && (state.state === "COUNTDOWN" || state.state === "PLAYING");
+  const inBombLobby = Boolean(state && me && state.state === "LOBBY" && state.mode === "bomb" && !state.bomb_state?.started);
 
   const buyWeapon = (w: Weapon) => {
     const spec = WEAPON_STATS[w];
@@ -216,6 +218,7 @@ export default function App() {
     <main className="h-full" onPointerDownCapture={onFirstInteract}>
       {!entered && <SplashScreen onEnter={enterGame} />}
       {playing ? <ArenaCanvas state={state} me={me} armory={armory} send={send} aim={aim} events={events} offset={offset} lastHit={lastHit} onBuyWeapon={buyWeapon} onEquipWeapon={equipWeapon} onEarnCoins={earnCoins} onGyro={() => void gyro(true)} gyroOn={gyroOn} onLeave={leave} />
+        : inBombLobby && state ? <BombLobby state={state} you={you} fullscreen={fullscreen} send={send} onLeave={leave} onFullscreen={goFullscreen} />
         : state?.state === "RESULTS" ? <Results state={state} you={you} send={send} onLeave={leave} />
         : <Lobby state={state} you={you} room={room} name={name} setName={setName} color={color} coins={armory.coins} fullscreen={fullscreen}
             setColor={c => { setColor(c); send({ type: "join", color: c }); }} join={joinRoom} leave={leave} send={send} onOpenArmory={() => setArmoryOpen(true)} onFullscreen={goFullscreen} />}

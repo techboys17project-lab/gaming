@@ -169,7 +169,7 @@ export default function ArenaCanvas(props: Props) {
   const isTeammate = (p: Player) =>
     props.state.mode === "bomb" ? p.team === props.me.team : p.color === props.me.color;
   const hostileOnline = props.state.players.filter(
-    p => p.id !== props.me.id && !isTeammate(p) && p.online && p.hp > 0
+    p => p.id !== props.me.id && !isTeammate(p) && (p.online || p.is_bot) && p.hp > 0 && p.alive !== false
   );
   const hostileAll = props.state.players.filter(p => p.id !== props.me.id && !isTeammate(p));
   const fallbackCandidates = hostileOnline.length ? hostileOnline : hostileAll;
@@ -470,7 +470,7 @@ export default function ArenaCanvas(props: Props) {
       // PvP & Bomb room players (with Friendly Fire / Teammate indicator!)
       if (state.mode === "pvp" || state.mode === "bomb") {
         for (const pl of state.players) {
-          if (pl.id === me.id || !pl.online || pl.hp <= 0) continue;
+          if (pl.id === me.id || (!pl.online && !pl.is_bot) || pl.hp <= 0 || pl.alive === false) continue;
           const friendly = state.mode === "bomb" ? pl.team === me.team : pl.color === me.color;
           const baseYaw = pl.yaw ?? 0;
           const basePitch = pl.pitch ?? 0;
@@ -526,7 +526,11 @@ export default function ArenaCanvas(props: Props) {
           g.fillStyle = friendly ? "#6ee7b7" : "#f8fafc";
           g.font = "bold 12px system-ui";
           g.textAlign = "center";
-          g.fillText(friendly ? `${pl.name} [ALLY]` : `${pl.name}${pl.shield ? " [SHD]" : ""}`, x, barY - 4);
+          g.fillText(
+            friendly ? `${pl.name} [ALLY]` : `${pl.name}${pl.is_bot ? " [BOT]" : ""}${pl.shield ? " [SHD]" : ""}`,
+            x,
+            barY - 4
+          );
           g.restore();
         }
       }

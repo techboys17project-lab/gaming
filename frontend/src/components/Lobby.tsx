@@ -380,7 +380,7 @@ export default function Lobby(p: Props) {
                           onClick={() => p.send({ type: "start_match", mode })}
                           className="flex-1 rounded-lg bg-red-600 py-2 text-xs font-black uppercase tracking-[0.14em] text-white transition hover:bg-red-500 disabled:opacity-40"
                         >
-                          {host ? "Start Match" : "Waiting for Host"}
+                          {host ? (mode === "bomb" ? "Open Bomb Lobby" : "Start Match") : "Waiting for Host"}
                         </button>
                       </div>
                     </>

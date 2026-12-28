@@ -1,4 +1,4 @@
-import { BombSpot, BombState, HitEvent, HitZone, Mode, Weapon } from "./types";
+import { BombSpot, BombState, HitEvent, HitZone, Mode, Team, Weapon } from "./types";
 export type { BombSpot, BombState, HitEvent };
 
 function parseBombState(raw: any): BombState | undefined {
@@ -15,9 +15,16 @@ function parseBombState(raw: any): BombState | undefined {
           radius_m: Number(sp.radius_m) || 4,
         }))
     : [];
+  const phase =
+    raw.phase === "buy" || raw.phase === "live" || raw.phase === "round_over" || raw.phase === "lobby"
+      ? raw.phase
+      : "lobby";
+  const last_winner: Team | null =
+    raw.last_winner === "attackers" || raw.last_winner === "rescuers" ? raw.last_winner : null;
   return {
+    started: Boolean(raw.started),
     round_number: Number(raw.round_number) || 0,
-    phase: raw.phase === "live" || raw.phase === "round_over" ? raw.phase : "buy",
+    phase,
     phase_ends_at: Number(raw.phase_ends_at) || 0,
     bomb_status:
       raw.bomb_status === "planted" || raw.bomb_status === "defused" || raw.bomb_status === "exploded"
@@ -26,8 +33,11 @@ function parseBombState(raw: any): BombState | undefined {
     plant_progress: Number(raw.plant_progress) || 0,
     defuse_progress: Number(raw.defuse_progress) || 0,
     bomb_expires_at: Number(raw.bomb_expires_at) || 0,
-    wins: { attack: Number(raw.wins?.attack) || 0, defend: Number(raw.wins?.defend) || 0 },
-    last_winner: raw.last_winner === "attack" || raw.last_winner === "defend" ? raw.last_winner : null,
+    wins: {
+      attackers: Number(raw.wins?.attackers) || 0,
+      rescuers: Number(raw.wins?.rescuers) || 0,
+    },
+    last_winner,
     site_yaw: Number(raw.site_yaw) || 0,
     site_pitch: Number(raw.site_pitch) || 0,
     radius_meters: Number(raw.radius_meters) || 50,
@@ -170,6 +180,22 @@ export class Net {
 
   sendBombDefuse(active: boolean) {
     this.send({ type: "bomb_defuse", active });
+  }
+
+  sendSwitchTeam(team: Team, target_id?: string) {
+    this.send({ type: "switch_team", team, ...(target_id ? { target_id } : {}) });
+  }
+
+  sendAddBot(team: Team) {
+    this.send({ type: "add_bot", team });
+  }
+
+  sendRemoveBot(bot_id: string) {
+    this.send({ type: "remove_bot", bot_id });
+  }
+
+  sendStartBombMatch() {
+    this.send({ type: "start_bomb_match" });
   }
 
   close() {

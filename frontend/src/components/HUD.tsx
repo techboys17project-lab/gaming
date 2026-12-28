@@ -130,12 +130,12 @@ export default function HUD(p: Props) {
   const bs = state.bomb_state;
   const isAlive = me.alive !== false && me.hp > 0;
   const spectating = isBomb && !isAlive;
-  const myTeam = me.team ?? "attack";
+  const myTeam = me.team ?? "attackers";
   const serverNow = Date.now() / 1000;
   const bombLeft = bs && bs.bomb_status === "planted" ? Math.max(0, bs.bomb_expires_at - serverNow) : 0;
   const phaseLeft = bs ? Math.max(0, bs.phase_ends_at - serverNow) : 0;
-  const canPlant = isBomb && bs?.phase === "live" && bs.bomb_status === "unplanted" && myTeam === "attack" && isAlive;
-  const canDefuse = isBomb && bs?.phase === "live" && bs.bomb_status === "planted" && myTeam === "defend" && isAlive;
+  const canPlant = isBomb && bs?.phase === "live" && bs.bomb_status === "unplanted" && myTeam === "attackers" && isAlive;
+  const canDefuse = isBomb && bs?.phase === "live" && bs.bomb_status === "planted" && myTeam === "rescuers" && isAlive;
 
   return (
     <div ref={rootRef} className={`pointer-events-none absolute inset-0 overflow-hidden ${lowHp ? "low-hp" : ""}`}>
@@ -168,13 +168,13 @@ export default function HUD(p: Props) {
           {isBomb && bs ? (
             <>
               <span className="font-mono text-xs font-black uppercase text-amber-300">
-                ATK {bs.wins.attack}
+                ATK {bs.wins.attackers}
               </span>
               <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-black uppercase tracking-wider text-slate-200">
-                {myTeam === "attack" ? "ATTACKER" : "RESCUER"}
+                {myTeam === "attackers" ? "ATTACKER" : "RESCUER"}
               </span>
               <span className="font-mono text-xs font-black uppercase text-cyan-300">
-                {bs.wins.defend} RSC
+                {bs.wins.rescuers} RSC
               </span>
             </>
           ) : (
@@ -272,7 +272,7 @@ export default function HUD(p: Props) {
           )}
           {bs.phase === "round_over" && (
             <div className="pointer-events-none rounded-full border border-white/20 bg-slate-950/80 px-3.5 py-1 text-xs font-black uppercase tracking-widest text-white backdrop-blur">
-              {bs.last_winner === "attack" ? "Attacker Wins" : "Rescuer Wins"}
+              {bs.last_winner === "attackers" ? "Attackers Win" : "Rescuers Win"}
               {bs.bomb_status === "exploded" ? " • Exploded" : bs.bomb_status === "defused" ? " • Defused" : ""}
             </div>
           )}

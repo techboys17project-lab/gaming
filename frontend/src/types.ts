@@ -1,8 +1,8 @@
 export type Color = "cyan" | "magenta" | "amber" | "lime";
 export type Mode = "coop" | "pvp" | "bomb";
-export type Team = "attack" | "defend";
+export type Team = "attackers" | "rescuers";
 export type Weapon = "pistol" | "sniper" | "burst" | "plasma";
-export type BombPhase = "buy" | "live" | "round_over";
+export type BombPhase = "lobby" | "buy" | "live" | "round_over";
 export type BombStatus = "unplanted" | "planted" | "defused" | "exploded";
 export interface BombSpot {
   id: "A" | "B" | "C";
@@ -13,6 +13,7 @@ export interface BombSpot {
   radius_m: number;
 }
 export interface BombState {
+  started: boolean;
   round_number: number;
   phase: BombPhase;
   phase_ends_at: number;
@@ -20,7 +21,7 @@ export interface BombState {
   plant_progress: number;
   defuse_progress: number;
   bomb_expires_at: number;
-  wins: { attack: number; defend: number };
+  wins: { attackers: number; rescuers: number };
   last_winner: Team | null;
   site_yaw: number;
   site_pitch: number;
@@ -41,7 +42,7 @@ export interface HitEvent {
   target_hp: number;
   scores: Record<string, number>;
 }
-export interface Player { id: string; name: string; color: Color; team?: Team; hp: number; alive?: boolean; ammo: number; score: number; coins?: number; online: boolean; reloading: boolean; shield: boolean; yaw?: number; pitch?: number; ph?: number; }
+export interface Player { id: string; name: string; color: Color; team?: Team; is_bot?: boolean; hp: number; alive?: boolean; ammo: number; score: number; coins?: number; online: boolean; reloading: boolean; shield: boolean; yaw?: number; pitch?: number; ph?: number; }
 export interface Drone { id: number; yaw: number; pitch: number; hp: number; ph: number; }
 export interface State { code: string; state: "LOBBY" | "COUNTDOWN" | "PLAYING" | "RESULTS"; mode: Mode; now: number; left: number; wave: number; host: string; players: Player[]; drones: Drone[]; bomb_state?: BombState; }
 
