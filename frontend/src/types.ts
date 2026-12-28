@@ -4,6 +4,14 @@ export type Team = "attack" | "defend";
 export type Weapon = "pistol" | "sniper" | "burst" | "plasma";
 export type BombPhase = "buy" | "live" | "round_over";
 export type BombStatus = "unplanted" | "planted" | "defused" | "exploded";
+export interface BombSpot {
+  id: "A" | "B" | "C";
+  distance_m: number;
+  angle_deg: number;
+  x: number;
+  y: number;
+  radius_m: number;
+}
 export interface BombState {
   round_number: number;
   phase: BombPhase;
@@ -16,6 +24,9 @@ export interface BombState {
   last_winner: Team | null;
   site_yaw: number;
   site_pitch: number;
+  radius_meters: number;
+  spots: BombSpot[];
+  planted_spot: "A" | "B" | "C" | null;
 }
 export const HEX: Record<Color, string> = { cyan: "#22d3ee", magenta: "#e879f9", amber: "#fbbf24", lime: "#a3e635" };
 export type HitZone = "body" | "head";
@@ -30,7 +41,7 @@ export interface HitEvent {
   target_hp: number;
   scores: Record<string, number>;
 }
-export interface Player { id: string; name: string; color: Color; team?: Team; hp: number; ammo: number; score: number; coins?: number; online: boolean; reloading: boolean; shield: boolean; yaw?: number; pitch?: number; ph?: number; }
+export interface Player { id: string; name: string; color: Color; team?: Team; hp: number; alive?: boolean; ammo: number; score: number; coins?: number; online: boolean; reloading: boolean; shield: boolean; yaw?: number; pitch?: number; ph?: number; }
 export interface Drone { id: number; yaw: number; pitch: number; hp: number; ph: number; }
 export interface State { code: string; state: "LOBBY" | "COUNTDOWN" | "PLAYING" | "RESULTS"; mode: Mode; now: number; left: number; wave: number; host: string; players: Player[]; drones: Drone[]; bomb_state?: BombState; }
 

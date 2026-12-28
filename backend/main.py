@@ -39,7 +39,7 @@ class Player:
         s.yaw, s.pitch, s.ph = 0.0, 0.0, random.uniform(0, math.tau)
         s.reset()
     def reset(s):
-        s.hp, s.ammo, s.score = MAX_HP, MAX_AMMO, 0
+        s.hp, s.ammo, s.score, s.alive = MAX_HP, MAX_AMMO, 0, True
         s.last_fire = s.last_cooldown = s.reload_at = s.respawn_at = s.shield = s.shot = 0.0
         s.shot_weapon = "pistol"
 
@@ -64,7 +64,32 @@ class Room:
         s.last_winner = None
         s.site_yaw = 0.0
         s.site_pitch = -2.0
+        s.radius_meters = 50
+        s.spots = []
+        s.planted_spot = None
         s.last_tick = time.time()
+
+    def generate_spots(s):
+        # 3 polar bomb spots (A, B, C) between 30.0m and 50.0m with >= 95 deg separation.
+        base_angle = random.uniform(0.0, 360.0)
+        angles = [
+            base_angle % 360.0,
+            (base_angle + random.uniform(100.0, 130.0)) % 360.0,
+            (base_angle + random.uniform(225.0, 260.0)) % 360.0,
+        ]
+        spots = []
+        for label, ang in zip(("A", "B", "C"), angles):
+            dist = round(random.uniform(30.0, 50.0), 1)
+            rad = math.radians(ang)
+            spots.append({
+                "id": label,
+                "distance_m": dist,
+                "angle_deg": round(ang, 1),
+                "x": round(math.sin(rad) * dist, 1),
+                "y": round(-math.cos(rad) * dist, 1),
+                "radius_m": 4.0,
+            })
+        return spots
 
     def bomb_state(s):
         return {
@@ -79,6 +104,9 @@ class Room:
             "last_winner": s.last_winner,
             "site_yaw": s.site_yaw,
             "site_pitch": s.site_pitch,
+            "radius_meters": s.radius_meters,
+            "spots": s.spots,
+            "planted_spot": s.planted_spot,
         }
 
     def online(s): return [p for p in s.players.values() if p.ws]
@@ -88,7 +116,7 @@ class Room:
         snap = {"type": "state", "code": s.code, "state": s.state, "mode": s.mode, "now": now,
                 "left": max(0, s.ends - now), "wave": s.wave, "drones": s.drones,
                 "host": s.players[s.host].pub if s.host in s.players else None,
-                "players": [{"id": p.pub, "name": p.name, "color": p.color, "team": p.team, "hp": p.hp,
+                "players": [{"id": p.pub, "name": p.name, "color": p.color, "team": p.team, "hp": p.hp, "alive": p.alive,
                     "ammo": p.ammo, "score": p.score, "coins": p.coins, "online": bool(p.ws),
                     "reloading": p.reload_at > 0, "shield": p.shield > now,
                     "yaw": p.yaw, "pitch": p.pitch, "ph": p.ph} for p in s.players.values()]}
@@ -130,8 +158,11 @@ class Room:
         s.planter_id = None
         s.defuser_id = None
         s.last_winner = None
+        s.planted_spot = None
+        s.spots = s.generate_spots()
+        s.site_yaw = round(((s.spots[0]["angle_deg"] + 180.0) % 360.0) - 180.0, 1)
         for p in s.players.values():
-            p.hp, p.ammo, p.reload_at, p.respawn_at, p.shield = MAX_HP, MAX_AMMO, 0, 0, 0
+            p.hp, p.ammo, p.alive, p.reload_at, p.respawn_at, p.shield = MAX_HP, MAX_AMMO, True, 0, 0, 0
         s.dirty = True
 
     async def end_bomb_round(s, winner, status, now):
@@ -167,8 +198,10 @@ class Room:
 
     def damage(s, p, amount):
         p.hp = max(0, p.hp - amount)
-        if not p.hp and s.mode != "bomb":
-            p.respawn_at = time.time() + 3
+        if not p.hp:
+            p.alive = False
+            if s.mode != "bomb":
+                p.respawn_at = time.time() + 3
         s.dirty = True
 
     async def tick(s):
@@ -186,8 +219,8 @@ class Room:
                 for p in s.players.values():
                     if p.reload_at and now >= p.reload_at:
                         p.ammo, p.reload_at, s.dirty = MAX_AMMO, 0, True
-                    if p.respawn_at and now >= p.respawn_at:
-                        p.hp, p.ammo, p.respawn_at, p.reload_at = MAX_HP, MAX_AMMO, 0, 0
+                    if p.respawn_at and now >= p.respawn_at and s.mode != "bomb":
+                        p.hp, p.ammo, p.alive, p.respawn_at, p.reload_at = MAX_HP, MAX_AMMO, True, 0, 0
                         p.shield, s.dirty = now + SHIELD, True
                 if s.mode == "coop":
                     for d in s.drones:
@@ -251,8 +284,8 @@ class Room:
                             await s.end_bomb_round("defend", "unplanted", now)
                         # Elimination checks (only when >= 2 players online)
                         elif s.phase == "live" and len(s.online()) >= 2:
-                            atk_alive = any(pl.hp > 0 for pl in s.online() if pl.team == "attack")
-                            def_alive = any(pl.hp > 0 for pl in s.online() if pl.team == "defend")
+                            atk_alive = any(pl.alive and pl.hp > 0 for pl in s.online() if pl.team == "attack")
+                            def_alive = any(pl.alive and pl.hp > 0 for pl in s.online() if pl.team == "defend")
                             if not def_alive:
                                 await s.end_bomb_round("attack", s.bomb_status, now)
                             elif not atk_alive and s.bomb_status == "unplanted":
@@ -262,7 +295,7 @@ class Room:
 
     async def handle(s, pid, p, m):
         a, now = m.get("type"), time.time()
-        alive = s.state == "PLAYING" and p.hp > 0
+        alive = s.state == "PLAYING" and p.hp > 0 and p.alive
         if a == "ping":
             await s.send(p, {"type": "pong"})
         elif a == "join" and s.state == "LOBBY" and m.get("color") in COLORS:
@@ -273,6 +306,11 @@ class Room:
             active = bool(m.get("active", True))
             if active and s.phase == "live" and s.bomb_status == "unplanted" and p.team == "attack":
                 s.planter_id = pid
+                spot = m.get("spot")
+                if spot in ("A", "B", "C"):
+                    s.planted_spot = spot
+                elif not s.planted_spot:
+                    s.planted_spot = "A"
                 s.dirty = True
             elif not active and s.planter_id == pid:
                 s.planter_id = None

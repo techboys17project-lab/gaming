@@ -153,7 +153,9 @@ export default function ArenaCanvas(props: Props) {
   const [weapon, setWeapon] = useState<Weapon>(props.armory.equipped);
   const [lockedId, setLockedId] = useState<string>("");
   const [reticleZone, setReticleZone] = useState<HitZone>("body");
+  const [playerYaw, setPlayerYaw] = useState(0);
   const [friendlyMsg, setFriendlyMsg] = useState<string | null>(null);
+  const lastYawPush = useRef(0);
   const [soloWave, setSoloWave] = useState(1);
   const [soloScore, setSoloScore] = useState(0);
   const [waveBreak, setWaveBreak] = useState(false);
@@ -536,6 +538,10 @@ export default function ArenaCanvas(props: Props) {
       }
 
       // Periodically update local reticle zone indicator (projected hitbox first, vision fallback).
+      if (now - lastYawPush.current > 90) {
+        lastYawPush.current = now;
+        setPlayerYaw(a.yaw);
+      }
       if (now - lastZoneCheck.current > 120) {
         lastZoneCheck.current = now;
         let nextZone: HitZone | null = null;
@@ -782,7 +788,7 @@ export default function ArenaCanvas(props: Props) {
     const { me, send, state, events, onEarnCoins } = live.current, now = performance.now();
     const wep = weaponRef.current;
     const stats = WEAPON_STATS[wep];
-    if (modalRef.current || waveBreakRef.current || state.state !== "PLAYING" || !me.hp || me.reloading) return;
+    if (modalRef.current || waveBreakRef.current || state.state !== "PLAYING" || !me.hp || me.alive === false || me.reloading) return;
     if (now - fx.current.shot < fx.current.shotCooldown) return;
     if (fx.current.ammo <= 0) { sfx.empty(); return reload(); }
     fx.current.ammo--;
@@ -1025,6 +1031,7 @@ export default function ArenaCanvas(props: Props) {
         lockedTarget={lockedTarget}
         targetCount={fallbackCandidates.length}
         reticleZone={reticleZone}
+        playerYaw={playerYaw}
         lastHitSummary={lastHitSummary}
         friendlyMsg={friendlyMsg}
         settings={settings}
@@ -1101,7 +1108,7 @@ export default function ArenaCanvas(props: Props) {
           {Math.ceil(props.state.left)}
         </div>
       )}
-      {!props.me.hp && !settingsOpen && (
+      {!props.me.hp && props.state.mode !== "bomb" && !settingsOpen && (
         <div className="pointer-events-none absolute inset-x-0 top-1/3 text-center text-4xl font-black text-rose-400 [text-shadow:0_4px_24px_rgba(0,0,0,0.85)]">
           Down! Respawning…
         </div>

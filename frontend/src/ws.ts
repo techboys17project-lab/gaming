@@ -1,5 +1,40 @@
-import { BombState, HitEvent, HitZone, Mode, Weapon } from "./types";
-export type { BombState, HitEvent };
+import { BombSpot, BombState, HitEvent, HitZone, Mode, Weapon } from "./types";
+export type { BombSpot, BombState, HitEvent };
+
+function parseBombState(raw: any): BombState | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const spots: BombSpot[] = Array.isArray(raw.spots)
+    ? raw.spots
+        .filter((sp: any) => sp && (sp.id === "A" || sp.id === "B" || sp.id === "C"))
+        .map((sp: any) => ({
+          id: sp.id,
+          distance_m: Number(sp.distance_m) || 35,
+          angle_deg: Number(sp.angle_deg) || 0,
+          x: Number(sp.x) || 0,
+          y: Number(sp.y) || 0,
+          radius_m: Number(sp.radius_m) || 4,
+        }))
+    : [];
+  return {
+    round_number: Number(raw.round_number) || 0,
+    phase: raw.phase === "live" || raw.phase === "round_over" ? raw.phase : "buy",
+    phase_ends_at: Number(raw.phase_ends_at) || 0,
+    bomb_status:
+      raw.bomb_status === "planted" || raw.bomb_status === "defused" || raw.bomb_status === "exploded"
+        ? raw.bomb_status
+        : "unplanted",
+    plant_progress: Number(raw.plant_progress) || 0,
+    defuse_progress: Number(raw.defuse_progress) || 0,
+    bomb_expires_at: Number(raw.bomb_expires_at) || 0,
+    wins: { attack: Number(raw.wins?.attack) || 0, defend: Number(raw.wins?.defend) || 0 },
+    last_winner: raw.last_winner === "attack" || raw.last_winner === "defend" ? raw.last_winner : null,
+    site_yaw: Number(raw.site_yaw) || 0,
+    site_pitch: Number(raw.site_pitch) || 0,
+    radius_meters: Number(raw.radius_meters) || 50,
+    spots,
+    planted_spot: raw.planted_spot === "A" || raw.planted_spot === "B" || raw.planted_spot === "C" ? raw.planted_spot : null,
+  };
+}
 
 export interface FirePayload {
   type: "fire";
@@ -57,6 +92,22 @@ export class Net {
     };
     ws.onmessage = e => {
       const msg = JSON.parse(e.data);
+      if (msg?.type === "state") {
+        const players = Array.isArray(msg.players)
+          ? msg.players.map((pl: any) => ({
+              ...pl,
+              alive: typeof pl.alive === "boolean" ? pl.alive : pl.hp > 0,
+            }))
+          : [];
+        const bomb_state = parseBombState(msg.bomb_state);
+        this.onMsg({ ...msg, players, ...(bomb_state ? { bomb_state } : {}) });
+        return;
+      }
+      if (msg?.type === "bomb_state" || msg?.type === "welcome") {
+        const bomb_state = parseBombState(msg.bomb_state);
+        this.onMsg({ ...msg, ...(bomb_state ? { bomb_state } : {}) });
+        return;
+      }
       if (msg?.type === "hit" && typeof msg.points_delta === "number") {
         const hit: HitEvent = {
           id: `${Date.now()}-${++this.hitSeq}`,

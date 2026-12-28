@@ -16,6 +16,7 @@ interface Props {
   lockedTarget: Player | null;
   targetCount: number;
   reticleZone: HitZone;
+  playerYaw: number;
   lastHitSummary: string | null;
   friendlyMsg: string | null;
   settings: HudSettings;
@@ -127,12 +128,14 @@ export default function HUD(p: Props) {
   const displayScore = state.mode === "coop" ? p.soloScore : me.score;
   const isBomb = state.mode === "bomb" && Boolean(state.bomb_state);
   const bs = state.bomb_state;
+  const isAlive = me.alive !== false && me.hp > 0;
+  const spectating = isBomb && !isAlive;
   const myTeam = me.team ?? "attack";
   const serverNow = Date.now() / 1000;
   const bombLeft = bs && bs.bomb_status === "planted" ? Math.max(0, bs.bomb_expires_at - serverNow) : 0;
   const phaseLeft = bs ? Math.max(0, bs.phase_ends_at - serverNow) : 0;
-  const canPlant = isBomb && bs?.phase === "live" && bs.bomb_status === "unplanted" && myTeam === "attack" && me.hp > 0;
-  const canDefuse = isBomb && bs?.phase === "live" && bs.bomb_status === "planted" && myTeam === "defend" && me.hp > 0;
+  const canPlant = isBomb && bs?.phase === "live" && bs.bomb_status === "unplanted" && myTeam === "attack" && isAlive;
+  const canDefuse = isBomb && bs?.phase === "live" && bs.bomb_status === "planted" && myTeam === "defend" && isAlive;
 
   return (
     <div ref={rootRef} className={`pointer-events-none absolute inset-0 overflow-hidden ${lowHp ? "low-hp" : ""}`}>
@@ -370,10 +373,70 @@ export default function HUD(p: Props) {
         </button>
       )}
 
-      {/* Right-thumb FIRE button (PUBG style) */}
+      {/* Top-left 50m surrounding minimap in Bomb Mode showing A, B, C, player yaw, and armed pulse */}
+      {!editing && isBomb && bs && (() => {
+        const radiusM = bs.radius_meters || 50;
+        const size = 96;
+        const half = size / 2;
+        const maxR = half - 10;
+        return (
+          <div
+            className="tac-pill pointer-events-none fixed left-3 top-[66px] z-20 flex flex-col items-center rounded-full p-1"
+            style={{ width: size + 8, height: size + 8 }}
+          >
+            <svg viewBox={`0 0 ${size} ${size}`} className="h-full w-full overflow-visible">
+              <circle cx={half} cy={half} r={maxR} fill="rgba(2,6,23,0.72)" stroke="rgba(148,163,184,0.35)" strokeWidth="1" />
+              <circle cx={half} cy={half} r={maxR * 0.5} fill="none" stroke="rgba(148,163,184,0.2)" strokeDasharray="2 2" strokeWidth="1" />
+              <line x1={half - maxR} y1={half} x2={half + maxR} y2={half} stroke="rgba(148,163,184,0.14)" strokeWidth="1" />
+              <line x1={half} y1={half - maxR} x2={half} y2={half + maxR} stroke="rgba(148,163,184,0.14)" strokeWidth="1" />
+              {/* Player yaw FOV cone + center arrow */}
+              <g transform={`translate(${half}, ${half}) rotate(${p.playerYaw})`}>
+                <path d="M 0 0 L -14 -30 A 33 33 0 0 1 14 -30 Z" fill="rgba(34,211,238,0.18)" />
+                <polygon points="0,-6 4,4 0,2 -4,4" fill="#22d3ee" />
+              </g>
+              {/* Bomb spots A, B, C scaled to 50m radius */}
+              {bs.spots.map(sp => {
+                const sx = half + (sp.x / radiusM) * maxR;
+                const sy = half + (sp.y / radiusM) * maxR;
+                const armed = bs.bomb_status === "planted" && bs.planted_spot === sp.id;
+                const fill = armed ? "#f43f5e" : "#fbbf24";
+                return (
+                  <g key={sp.id}>
+                    {armed && (
+                      <circle cx={sx} cy={sy} r="10" fill="none" stroke="#f43f5e" strokeWidth="2" className="animate-ping" />
+                    )}
+                    <circle cx={sx} cy={sy} r="6.5" fill={armed ? "rgba(244,63,94,0.35)" : "rgba(251,191,36,0.22)"} stroke={fill} strokeWidth="1.5" />
+                    <text x={sx} y={sy + 3} textAnchor="middle" fill="#fff" fontSize="8" fontWeight="900">
+                      {sp.id}
+                    </text>
+                  </g>
+                );
+              })}
+              <text x={half} y={size - 2} textAnchor="middle" fill="rgba(148,163,184,0.8)" fontSize="7" fontWeight="700">
+                {radiusM}m
+              </text>
+            </svg>
+          </div>
+        );
+      })()}
+
+      {/* Bomb Mode: Clean SPECTATING overlay when eliminated (no respawn button) */}
+      {!editing && spectating && (
+        <div className="pointer-events-none fixed inset-x-0 top-1/3 z-20 flex flex-col items-center gap-1 text-center">
+          <div className="text-3xl font-black uppercase tracking-[0.26em] text-slate-100 [text-shadow:0_4px_18px_rgba(0,0,0,0.9)]">
+            SPECTATING
+          </div>
+          <div className="text-xs font-bold uppercase tracking-widest text-slate-300/90 [text-shadow:0_2px_8px_rgba(0,0,0,0.9)]">
+            {bs?.bomb_status === "planted" ? "Bomb planted • Awaiting round end" : "Eliminated • Waiting for next round"}
+          </div>
+        </div>
+      )}
+
+      {/* Right-thumb FIRE button (PUBG style — hidden while spectating in Bomb Mode) */}
+      {!spectating && (
       <button
         style={posStyle("fire")}
-        disabled={!editing && !me.hp}
+        disabled={!editing && !isAlive}
         onPointerDown={
           editing
             ? startDrag("fire")
@@ -399,9 +462,10 @@ export default function HUD(p: Props) {
           <span className="-mt-1 text-[9px] font-black tracking-widest opacity-85">FIRE</span>
         </div>
       </button>
+      )}
 
-      {/* Optional Left-side FIRE button (PUBG dual-trigger style) */}
-      {(settings.leftFire || editing) && (
+      {/* Optional Left-side FIRE button (PUBG dual-trigger style — hidden while spectating) */}
+      {!spectating && (settings.leftFire || editing) && (
         <button
           style={{ ...posStyle("fireLeft"), opacity: settings.leftFire ? 1 : 0.4 }}
           disabled={!editing && !me.hp}
@@ -433,9 +497,10 @@ export default function HUD(p: Props) {
       )}
 
       {/* AIM / ADS Scope button */}
+      {!spectating && (
       <button
         style={posStyle("ads")}
-        disabled={!editing && !me.hp}
+        disabled={!editing && !isAlive}
         onPointerDown={
           editing
             ? startDrag("ads")
@@ -463,11 +528,13 @@ export default function HUD(p: Props) {
           <span className="mt-0.5 text-[8px] font-black tracking-widest">AIM</span>
         </div>
       </button>
+      )}
 
       {/* RELOAD button */}
+      {!spectating && (
       <button
         style={posStyle("reload")}
-        disabled={!editing && !me.hp}
+        disabled={!editing && !isAlive}
         onPointerDown={
           editing
             ? startDrag("reload")
@@ -500,6 +567,7 @@ export default function HUD(p: Props) {
           </span>
         )}
       </button>
+      )}
 
       {/* Bottom-center Weapon Switch + Ammo pip bar */}
       <div className="safe pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-1.5">
