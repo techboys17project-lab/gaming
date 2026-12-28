@@ -43,6 +43,7 @@ function parseBombState(raw: any): BombState | undefined {
     radius_meters: Number(raw.radius_meters) || 50,
     spots,
     planted_spot: raw.planted_spot === "A" || raw.planted_spot === "B" || raw.planted_spot === "C" ? raw.planted_spot : null,
+    carrier_id: typeof raw.carrier_id === "string" && raw.carrier_id ? raw.carrier_id : null,
   };
 }
 
@@ -174,8 +175,8 @@ export class Net {
     this.send({ type: "start_match", mode });
   }
 
-  sendBombPlant(active: boolean) {
-    this.send({ type: "bomb_plant", active });
+  sendBombPlant(active: boolean, x?: number, y?: number) {
+    this.send({ type: "bomb_plant", active, ...(typeof x === "number" && typeof y === "number" ? { x, y } : {}) });
   }
 
   sendBombDefuse(active: boolean) {

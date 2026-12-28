@@ -28,6 +28,7 @@ export interface BombState {
   radius_meters: number;
   spots: BombSpot[];
   planted_spot: "A" | "B" | "C" | null;
+  carrier_id: string | null;
 }
 export const HEX: Record<Color, string> = { cyan: "#22d3ee", magenta: "#e879f9", amber: "#fbbf24", lime: "#a3e635" };
 export type HitZone = "body" | "head";

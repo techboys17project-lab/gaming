@@ -17,6 +17,8 @@ interface Props {
   targetCount: number;
   reticleZone: HitZone;
   playerYaw: number;
+  insideSpot: "A" | "B" | "C" | null;
+  nearestSpotDist: number | null;
   lastHitSummary: string | null;
   friendlyMsg: string | null;
   settings: HudSettings;
@@ -24,7 +26,7 @@ interface Props {
   onCycleTarget(): void;
   onToggleNightVision(): void;
   onOpenArmory(): void;
-  onBombPlant(active: boolean): void;
+  onBombPlant(active: boolean, x?: number, y?: number): void;
   onBombDefuse(active: boolean): void;
   onFireDown(): void;
   onFireUp(): void;
@@ -134,7 +136,9 @@ export default function HUD(p: Props) {
   const serverNow = Date.now() / 1000;
   const bombLeft = bs && bs.bomb_status === "planted" ? Math.max(0, bs.bomb_expires_at - serverNow) : 0;
   const phaseLeft = bs ? Math.max(0, bs.phase_ends_at - serverNow) : 0;
-  const canPlant = isBomb && bs?.phase === "live" && bs.bomb_status === "unplanted" && myTeam === "attackers" && isAlive;
+  const isCarrier = isBomb && Boolean(bs?.carrier_id) && me.id === bs?.carrier_id && bs?.bomb_status === "unplanted" && isAlive;
+  const carrierPlayer = isBomb && bs?.carrier_id ? state.players.find(pl => pl.id === bs.carrier_id) : null;
+  const canPlant = isCarrier && bs?.phase === "live" && Boolean(p.insideSpot);
   const canDefuse = isBomb && bs?.phase === "live" && bs.bomb_status === "planted" && myTeam === "rescuers" && isAlive;
 
   return (
@@ -276,6 +280,18 @@ export default function HUD(p: Props) {
               {bs.bomb_status === "exploded" ? " • Exploded" : bs.bomb_status === "defused" ? " • Defused" : ""}
             </div>
           )}
+          {/* Minimal Bomb Carrier status message */}
+          {bs.bomb_status === "unplanted" && bs.phase !== "round_over" && isAlive && (
+            isCarrier ? (
+              <div className="pointer-events-none text-xs font-black uppercase tracking-[0.2em] text-amber-300 [text-shadow:0_2px_8px_rgba(0,0,0,0.9)]">
+                YOU HAVE BOMB
+              </div>
+            ) : myTeam === "attackers" && carrierPlayer ? (
+              <div className="pointer-events-none text-[11px] font-bold tracking-wide text-slate-200 [text-shadow:0_2px_6px_rgba(0,0,0,0.9)]">
+                Bomb: {carrierPlayer.name}
+              </div>
+            ) : null
+          )}
         </div>
       )}
 
@@ -329,7 +345,14 @@ export default function HUD(p: Props) {
         </div>
       )}
 
-      {/* Bomb Mode: Single thumb-friendly PLANT / DEFUSE hold button (team-matched only) */}
+      {/* Bomb Mode: Carrier outside A/B/C prompt (PLANT button hidden until inside a spot) */}
+      {!editing && isCarrier && bs?.phase === "live" && !p.insideSpot && (
+        <div className="pointer-events-none absolute bottom-32 left-1/2 -translate-x-1/2 whitespace-nowrap text-xs font-bold tracking-wide text-amber-200 [text-shadow:0_2px_8px_rgba(0,0,0,0.9)]">
+          Move to A/B/C to plant{p.nearestSpotDist !== null ? ` • ${Math.ceil(p.nearestSpotDist)}m` : ""}
+        </div>
+      )}
+
+      {/* Bomb Mode: Single thumb-friendly PLANT / DEFUSE hold button (carrier inside A/B/C or rescuer only) */}
       {!editing && (canPlant || canDefuse) && bs && (
         <button
           onPointerDown={e => {

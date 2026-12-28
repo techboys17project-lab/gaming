@@ -188,6 +188,7 @@ export default function ArenaCanvas(props: Props) {
   lockedTargetRef.current = lockedTarget;
   const zoneRef = useRef<HitZone>("body");
   const lastZoneCheck = useRef(0);
+  const playerPos = useRef({ x: 0, y: 0 });
   const zoomCur = useRef(1);
   const holdTimer = useRef<number | null>(null);
   const modalRef = useRef(false);
@@ -982,6 +983,15 @@ export default function ArenaCanvas(props: Props) {
     return `${tName} -${h.damage} HP • ${sign}${h.points_delta}`;
   })();
 
+  const bombSpots = props.state.mode === "bomb" ? props.state.bomb_state?.spots ?? [] : [];
+  let insideSpot: "A" | "B" | "C" | null = null;
+  let nearestSpotDist: number | null = null;
+  for (const sp of bombSpots) {
+    const dist = Math.hypot(playerPos.current.x - sp.x, playerPos.current.y - sp.y);
+    if (nearestSpotDist === null || dist < nearestSpotDist) nearestSpotDist = dist;
+    if (dist <= sp.radius_m) insideSpot = sp.id;
+  }
+
   return (
     <div
       className="relative h-full overflow-hidden"
@@ -1038,6 +1048,8 @@ export default function ArenaCanvas(props: Props) {
         targetCount={fallbackCandidates.length}
         reticleZone={reticleZone}
         playerYaw={playerYaw}
+        insideSpot={insideSpot}
+        nearestSpotDist={nearestSpotDist}
         lastHitSummary={lastHitSummary}
         friendlyMsg={friendlyMsg}
         settings={settings}
@@ -1045,7 +1057,9 @@ export default function ArenaCanvas(props: Props) {
         onCycleTarget={cycleTarget}
         onToggleNightVision={() => setNightVision(v => !v)}
         onOpenArmory={() => { setAds(false); stopAutoFire(); setArmoryOpen(true); }}
-        onBombPlant={active => props.send({ type: "bomb_plant", active })}
+        onBombPlant={active =>
+          props.send({ type: "bomb_plant", active, x: playerPos.current.x, y: playerPos.current.y })
+        }
         onBombDefuse={active => props.send({ type: "bomb_defuse", active })}
         onFireDown={handleFireDown}
         onFireUp={stopAutoFire}

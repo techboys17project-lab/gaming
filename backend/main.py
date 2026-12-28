@@ -37,6 +37,8 @@ class Player:
         s.is_bot = is_bot
         s.team = team if team in ("attackers", "rescuers") else "attackers"
         s.coins = 0
+        s.pos_x = 0.0
+        s.pos_y = 0.0
         s.yaw, s.pitch, s.ph = 0.0, 0.0, random.uniform(0, math.tau)
         s.reset()
     def reset(s):
@@ -70,6 +72,7 @@ class Room:
         s.radius_meters = 50
         s.spots = []
         s.planted_spot = None
+        s.carrier_id = None
         s.last_tick = time.time()
 
     def generate_spots(s):
@@ -111,6 +114,7 @@ class Room:
             "radius_meters": s.radius_meters,
             "spots": s.spots,
             "planted_spot": s.planted_spot,
+            "carrier_id": s.carrier_id,
         }
 
     def online(s): return [p for p in s.players.values() if p.ws]
@@ -196,6 +200,12 @@ class Room:
         s.site_yaw = round(((s.spots[0]["angle_deg"] + 180.0) % 360.0) - 180.0, 1)
         for p in s.players.values():
             p.hp, p.ammo, p.alive, p.reload_at, p.respawn_at, p.shield = MAX_HP, MAX_AMMO, True, 0, 0, 0
+            p.pos_x, p.pos_y = 0.0, 0.0
+        # Pick EXACTLY ONE random carrier from attackers (preferring alive human players).
+        human_attackers = [p for p in s.players.values() if p.team == "attackers" and p.alive and not p.is_bot and p.ws]
+        bot_attackers = [p for p in s.players.values() if p.team == "attackers" and p.alive]
+        pool = human_attackers or bot_attackers
+        s.carrier_id = random.choice(pool).pub if pool else None
         s.dirty = True
 
     async def end_bomb_round(s, winner, status, now):
@@ -289,6 +299,7 @@ class Room:
                                     s.bomb_status = "planted"
                                     s.bomb_expires_at = now + BOMB_TIMER
                                     s.planter_id = None
+                                    s.carrier_id = None
                                     await s.send_bomb_state()
                         elif s.plant_progress > 0 and s.bomb_status == "unplanted":
                             s.plant_progress = 0.0
@@ -369,20 +380,40 @@ class Room:
                     s.dirty = True
         elif a == "start_bomb_match" and pid == s.host and s.state == "LOBBY" and s.mode == "bomb" and not s.started:
             s.start_bomb_match(m.get("duration", s.duration))
-        elif a == "bomb_plant" and alive and s.mode == "bomb":
+        elif a == "bomb_plant" and s.mode == "bomb":
             active = bool(m.get("active", True))
-            if active and s.phase == "live" and s.bomb_status == "unplanted" and p.team == "attackers":
-                s.planter_id = pid
-                spot = m.get("spot")
-                if spot in ("A", "B", "C"):
-                    s.planted_spot = spot
-                elif not s.planted_spot:
-                    s.planted_spot = "A"
-                s.dirty = True
-            elif not active and s.planter_id == pid:
-                s.planter_id = None
-                s.plant_progress = 0.0
-                s.dirty = True
+            if not active:
+                if s.planter_id == pid:
+                    s.planter_id = None
+                    s.plant_progress = 0.0
+                    s.dirty = True
+                await s.send_bomb_state()
+                return
+            if s.phase != "live" or s.bomb_status != "unplanted":
+                return
+            # (a) Strict carrier check
+            if p.pub != s.carrier_id:
+                await s.send(p, {"type": "bomb_error", "message": "Only the bomb carrier can plant"})
+                return
+            # (b) Strict alive check
+            if not p.alive or p.hp <= 0:
+                await s.send(p, {"type": "bomb_error", "message": "Eliminated players cannot plant"})
+                return
+            # (c) Strict spot distance check (must be inside spot A, B, or C radius)
+            if isinstance(m.get("x"), (int, float)) and isinstance(m.get("y"), (int, float)):
+                p.pos_x = float(m["x"])
+                p.pos_y = float(m["y"])
+            inside_spot = None
+            for sp in s.spots:
+                if math.hypot(p.pos_x - sp["x"], p.pos_y - sp["y"]) <= sp["radius_m"]:
+                    inside_spot = sp["id"]
+                    break
+            if not inside_spot:
+                await s.send(p, {"type": "bomb_error", "message": "Must be inside spot A, B, or C"})
+                return
+            s.planter_id = pid
+            s.planted_spot = inside_spot
+            s.dirty = True
             await s.send_bomb_state()
         elif a == "bomb_defuse" and alive and s.mode == "bomb":
             active = bool(m.get("active", True))

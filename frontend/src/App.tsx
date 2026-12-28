@@ -104,6 +104,10 @@ export default function App() {
       else if (m.type === "friendly_fire") {
         sfx.friendly();
       }
+      else if (m.type === "bomb_error" && typeof m.message === "string") {
+        setStatus(m.message);
+        window.setTimeout(() => setStatus(prev => (prev === m.message ? "" : prev)), 1800);
+      }
     }, setStatus);
     net.current = n;
     return () => { n.close(); setState(null); setLastHit(null); setStatus(""); };
