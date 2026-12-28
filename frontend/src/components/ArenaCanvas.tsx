@@ -6,7 +6,7 @@ import { ArmoryState } from "../armory";
 import { startCamera, stopCamera, wake, unwake } from "../camera";
 import { sfx } from "../audio";
 import { DEFAULT_LAYOUT, loadSettings, saveSettings } from "../settings";
-import { drawFallbackWeapon, drawPistol, drawSniper, drawSniperScope, GunAnchor, WEAPON_STATS } from "../weapons";
+import { drawFallbackWeapon, drawPistol, drawPistolADS, drawSniper, drawSniperScope, GunAnchor, WEAPON_STATS } from "../weapons";
 import { BtnPos, Color, ControlId, HEX, HitEvent, HitZone, HudSettings, Player, State, Weapon } from "../types";
 
 export interface Aim { yaw: number; pitch: number; rawYaw: number; rawPitch: number; yaw0: number; pitch0: number; gyro: boolean; }
@@ -645,7 +645,9 @@ export default function ArenaCanvas(props: Props) {
           wep === "sniper"
             ? drawSniper(g, w, h, gunKick, boltProg, sw.x + bobX, sw.y + bobY)
             : wep === "pistol"
-              ? drawPistol(g, w, h, gunKick, adsAmt, sw.x + bobX, sw.y + bobY)
+              ? adsAmt > 0.35
+                ? drawPistolADS(g, w, h, gunKick, adsAmt, sw.x + bobX, sw.y + bobY)
+                : drawPistol(g, w, h, gunKick, adsAmt, sw.x + bobX, sw.y + bobY)
               : drawFallbackWeapon(g, w, h, wep, gunKick, adsAmt, sw.x + bobX, sw.y + bobY);
         anchorRef.current = anchor;
 

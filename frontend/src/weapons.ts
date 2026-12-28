@@ -30,7 +30,7 @@ export const WEAPON_STATS: Record<Weapon, WeaponSpec> = {
     price: 0,
     cooldown: 250,
     reloadMs: 1200,
-    adsZoom: 1.5,
+    adsZoom: 1.75,
     shake: 6.5,
     flashSize: 52,
     bodyScore: 5,
@@ -168,6 +168,151 @@ export function drawPistol(
 
   const mxPt = new DOMPoint(x + dw * 0.025, y + dh * 0.075).matrixTransform(m);
   const sxPt = new DOMPoint(x + dw * 0.25, y + dh * 0.14).matrixTransform(m);
+  return { mx: mxPt.x, my: mxPt.y, sx: sxPt.x, sy: sxPt.y };
+}
+
+// Centered straight-down iron-sight pistol ADS view (matches classic FPS two-handed ADS aim).
+export function drawPistolADS(
+  g: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  kick: number,
+  adsAmt: number,
+  swayX: number,
+  swayY: number
+): GunAnchor {
+  const cx = w / 2 + swayX * 0.45;
+  const cy = h / 2 + swayY * 0.45;
+  const s = Math.max(0.8, Math.min(1.35, Math.min(w, h) / 480));
+  const rise = (1 - adsAmt) * 90;
+  const recoilY = kick * 24 * s;
+  const recoilRot = (Math.random() - 0.5) * kick * 0.02;
+
+  g.save();
+  g.translate(cx, cy + rise + recoilY);
+  g.scale(s, s);
+  g.rotate(recoilRot);
+
+  // Two-handed tactical grip entering symmetrically from the bottom center
+  // Left support hand
+  const lHand = g.createLinearGradient(-115, 195, -25, 45);
+  lHand.addColorStop(0, "#3b2314");
+  lHand.addColorStop(0.55, "#6b422a");
+  lHand.addColorStop(1, "#8d5b3e");
+  g.fillStyle = lHand;
+  g.beginPath();
+  g.moveTo(-128, 280);
+  g.quadraticCurveTo(-92, 130, -52, 62);
+  g.quadraticCurveTo(-36, 38, -20, 48);
+  g.lineTo(-18, 128);
+  g.lineTo(-42, 280);
+  g.closePath();
+  g.fill();
+
+  // Right shooting hand
+  const rHand = g.createLinearGradient(115, 195, 18, 45);
+  rHand.addColorStop(0, "#2f1b10");
+  rHand.addColorStop(0.5, "#633b24");
+  rHand.addColorStop(1, "#8a583b");
+  g.fillStyle = rHand;
+  g.beginPath();
+  g.moveTo(118, 280);
+  g.quadraticCurveTo(88, 138, 48, 66);
+  g.quadraticCurveTo(28, 40, 12, 54);
+  g.lineTo(14, 134);
+  g.lineTo(36, 280);
+  g.closePath();
+  g.fill();
+
+  // Wrapped left thumb resting high along the frame
+  g.fillStyle = "#7c4e33";
+  g.beginPath();
+  g.ellipse(-34, 62, 13, 24, 0.25, 0, Math.PI * 2);
+  g.fill();
+
+  // Pistol frame / lower grip shadow
+  g.fillStyle = "#090d16";
+  g.beginPath();
+  g.roundRect(-24, 48, 48, 64, 10);
+  g.fill();
+
+  // Back of gunmetal slide (exact straight-down perspective)
+  const slideY = -2 + kick * 12;
+  const slideGrad = g.createLinearGradient(-24, slideY, 24, slideY);
+  slideGrad.addColorStop(0, "#0b1120");
+  slideGrad.addColorStop(0.25, "#334155");
+  slideGrad.addColorStop(0.5, "#1e293b");
+  slideGrad.addColorStop(0.75, "#334155");
+  slideGrad.addColorStop(1, "#090d16");
+  g.fillStyle = slideGrad;
+  g.beginPath();
+  g.moveTo(-22, slideY + 52);
+  g.lineTo(-20, slideY + 8);
+  g.quadraticCurveTo(0, slideY - 6, 20, slideY + 8);
+  g.lineTo(22, slideY + 52);
+  g.closePath();
+  g.fill();
+
+  // Top metallic slide edge highlight
+  g.strokeStyle = "rgba(148,163,184,0.45)";
+  g.lineWidth = 1.6;
+  g.beginPath();
+  g.moveTo(-18, slideY + 10);
+  g.quadraticCurveTo(0, slideY - 2, 18, slideY + 10);
+  g.stroke();
+
+  // Backplate recess + subtle hammer spur
+  g.fillStyle = "#020617";
+  g.fillRect(-10, slideY + 18, 20, 26);
+  g.strokeStyle = "#475569";
+  g.lineWidth = 1.2;
+  g.strokeRect(-10, slideY + 18, 20, 26);
+
+  // Side serrations / safety wings
+  g.fillStyle = "#111827";
+  g.fillRect(-26, slideY + 18, 6, 22);
+  g.fillRect(20, slideY + 18, 6, 22);
+
+  // Rear iron sights (left & right posts creating crisp sight notch)
+  g.fillStyle = "#020617";
+  g.fillRect(-20, slideY - 4, 12, 12);
+  g.fillRect(8, slideY - 4, 12, 12);
+
+  // Rear night-sight dots
+  g.fillStyle = "#e2e8f0";
+  g.beginPath();
+  g.arc(-14, slideY + 2, 2.0, 0, Math.PI * 2);
+  g.arc(14, slideY + 2, 2.0, 0, Math.PI * 2);
+  g.fill();
+
+  // Front iron sight post centered dead-on the crosshair target
+  g.fillStyle = "#020617";
+  g.fillRect(-3, slideY - 6, 6, 11);
+  g.fillStyle = "#a3e635";
+  g.shadowColor = "#a3e635";
+  g.shadowBlur = 8;
+  g.beginPath();
+  g.arc(0, slideY - 2, 2.1, 0, Math.PI * 2);
+  g.fill();
+  g.shadowBlur = 0;
+
+  // Warm muzzle glow bouncing over the top of the slide on fire
+  if (kick > 0.45) {
+    const glow = (kick - 0.45) / 0.55;
+    const grad = g.createRadialGradient(0, slideY - 12, 2, 0, slideY - 12, 68);
+    grad.addColorStop(0, `rgba(255,220,120,${glow * 0.45})`);
+    grad.addColorStop(1, "rgba(255,140,40,0)");
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(0, slideY - 12, 68, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  const m = g.getTransform();
+  g.restore();
+
+  const mxPt = new DOMPoint(0, slideY - 14).matrixTransform(m);
+  const sxPt = new DOMPoint(28, slideY + 12).matrixTransform(m);
   return { mx: mxPt.x, my: mxPt.y, sx: sxPt.x, sy: sxPt.y };
 }
 
