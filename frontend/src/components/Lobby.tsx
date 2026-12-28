@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { loadAvatar, processAvatarFile, saveAvatar } from "../avatar";
+import { useEffect, useState } from "react";
 import { loadSettings, saveSettings } from "../settings";
 import { AdsMode, Color, CrosshairColor, CrosshairStyle, HEX, HudSettings, Mode, State } from "../types";
 
@@ -92,8 +91,6 @@ export default function Lobby(p: Props) {
   const [mode, setMode] = useState<Mode>("coop");
   const [copied, setCopied] = useState(false);
   const [settings, setSettings] = useState<HudSettings>(() => loadSettings());
-  const [avatar, setAvatar] = useState<string | null>(() => loadAvatar());
-  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     saveSettings(settings);
@@ -147,24 +144,6 @@ export default function Lobby(p: Props) {
 
   const updateSettings = (patch: Partial<HudSettings>) => setSettings(s => ({ ...s, ...patch }));
 
-  const onPhotoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const url = await processAvatarFile(file);
-      setAvatar(url);
-      saveAvatar(url);
-    } catch {
-      /* ignore invalid file */
-    }
-    e.target.value = "";
-  };
-
-  const clearAvatar = () => {
-    setAvatar(null);
-    saveAvatar(null);
-  };
-
   const menuItems: { id: MenuTab; label: string; icon: JSX.Element }[] = [
     { id: "solo", label: "SINGLE PLAYER", icon: <SoloIcon /> },
     { id: "multi", label: "MULTIPLAYER", icon: <MultiIcon /> },
@@ -178,36 +157,8 @@ export default function Lobby(p: Props) {
       <img
         src="/lobby-bg.jpg"
         alt=""
-        className={`pointer-events-none absolute inset-0 h-full w-full object-cover object-center transition-all duration-300 ${
-          avatar ? "blur-[2px] brightness-75 saturate-90" : ""
-        }`}
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
       />
-      {/* Custom uploaded operator portrait replacing the right-side lobby hero */}
-      {avatar && !panelOpen && (
-        <div className="pointer-events-none absolute bottom-0 right-[6%] top-[10%] z-[1] hidden w-[min(42vw,360px)] items-end justify-center sm:flex">
-          <div className="relative h-full w-full overflow-hidden rounded-t-3xl border border-white/15 bg-slate-950/35 shadow-[0_0_60px_rgba(0,0,0,0.65)]">
-            <img
-              src={avatar}
-              alt="Custom operator"
-              className="h-full w-full object-cover object-top"
-              style={{
-                filter: "contrast(1.08) saturate(0.95)",
-                maskImage: "linear-gradient(180deg, rgba(0,0,0,1) 72%, rgba(0,0,0,0) 100%)",
-                WebkitMaskImage: "linear-gradient(180deg, rgba(0,0,0,1) 72%, rgba(0,0,0,0) 100%)",
-              }}
-            />
-            <div
-              className="absolute inset-0"
-              style={{
-                boxShadow: `inset 0 0 40px rgba(2,6,23,0.65), inset 0 -4px 0 ${teamHex}`,
-              }}
-            />
-            <div className="absolute bottom-5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-white/20 bg-slate-950/75 px-3.5 py-1 text-xs font-black uppercase tracking-[0.2em] text-white backdrop-blur-md">
-              {p.name || "PLAYER"}
-            </div>
-          </div>
-        </div>
-      )}
       {/* Left-side smoky gradient so menu text stays razor-sharp */}
       <div
         className="pointer-events-none absolute inset-0"
@@ -252,21 +203,12 @@ export default function Lobby(p: Props) {
             {/* Compact operator pill */}
             <button
               onClick={() => selectTab("profile")}
-              className="flex items-center gap-2 rounded-md border border-white/15 bg-slate-950/65 px-2.5 py-1.5 text-xs font-bold backdrop-blur-md transition hover:border-white/35"
+              className="flex items-center gap-2 rounded-md border border-white/15 bg-slate-950/65 px-3 py-1.5 text-xs font-bold backdrop-blur-md transition hover:border-white/35"
             >
-              {avatar ? (
-                <img
-                  src={avatar}
-                  alt=""
-                  className="h-5 w-5 rounded-full border object-cover object-top"
-                  style={{ borderColor: teamHex }}
-                />
-              ) : (
-                <span
-                  className="h-2.5 w-2.5 rounded-full"
-                  style={{ background: teamHex, boxShadow: `0 0 8px ${teamHex}` }}
-                />
-              )}
+              <span
+                className="h-2.5 w-2.5 rounded-full"
+                style={{ background: teamHex, boxShadow: `0 0 8px ${teamHex}` }}
+              />
               <span className="max-w-[96px] truncate uppercase tracking-wider text-slate-100">
                 {p.name || "PLAYER"}
               </span>
@@ -449,48 +391,6 @@ export default function Lobby(p: Props) {
               {/* PROFILE PANEL */}
               {tab === "profile" && (
                 <div className="space-y-3">
-                  {/* Custom Operator Photo Upload */}
-                  <div className="flex items-center gap-3 rounded-lg border border-white/10 bg-slate-900/70 p-2.5">
-                    <div
-                      className="grid h-16 w-14 shrink-0 place-items-center overflow-hidden rounded-lg border-2 bg-slate-950"
-                      style={{ borderColor: teamHex }}
-                    >
-                      {avatar ? (
-                        <img src={avatar} alt="Operator preview" className="h-full w-full object-cover object-top" />
-                      ) : (
-                        <ProfileIcon />
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="text-[10px] font-black uppercase tracking-widest text-slate-300">
-                        Lobby Operator Photo
-                      </div>
-                      <input
-                        ref={fileRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={onPhotoPick}
-                        className="hidden"
-                      />
-                      <div className="flex gap-1.5">
-                        <button
-                          onClick={() => fileRef.current?.click()}
-                          className="rounded-md bg-red-600 px-3 py-1 text-[10px] font-black uppercase tracking-wider text-white hover:bg-red-500"
-                        >
-                          {avatar ? "Change" : "Upload Photo"}
-                        </button>
-                        {avatar && (
-                          <button
-                            onClick={clearAvatar}
-                            className="rounded-md border border-white/15 bg-white/5 px-2.5 py-1 text-[10px] font-bold uppercase text-slate-300 hover:text-white"
-                          >
-                            Reset
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
                   <div>
                     <label className="mb-1 block text-[10px] font-bold uppercase tracking-widest text-slate-400">
                       Callsign
