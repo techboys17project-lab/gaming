@@ -130,7 +130,7 @@ export class Net {
         this.onMsg({ ...msg, players, ...(bomb_state ? { bomb_state } : {}) });
         return;
       }
-      if (msg?.type === "bomb_state" || msg?.type === "welcome") {
+      if (msg?.type === "bomb_state" || msg?.type === "bomb_planted" || msg?.type === "welcome") {
         const bomb_state = parseBombState(msg.bomb_state);
         this.onMsg({ ...msg, ...(bomb_state ? { bomb_state } : {}) });
         return;
@@ -194,7 +194,15 @@ export class Net {
   }
 
   sendBombPlant(active: boolean, x?: number, y?: number) {
-    this.send({ type: "bomb_plant", active, ...(typeof x === "number" && typeof y === "number" ? { x, y } : {}) });
+    this.send({ type: active ? "bomb_plant_start" : "bomb_plant_cancel", active, ...(typeof x === "number" && typeof y === "number" ? { x, y } : {}) });
+  }
+
+  sendBombPlantStart(x?: number, y?: number) {
+    this.send({ type: "bomb_plant_start", active: true, ...(typeof x === "number" && typeof y === "number" ? { x, y } : {}) });
+  }
+
+  sendBombPlantCancel() {
+    this.send({ type: "bomb_plant_cancel", active: false });
   }
 
   sendBombDefuse(active: boolean) {

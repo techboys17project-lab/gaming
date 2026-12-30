@@ -29,6 +29,7 @@ export default function App() {
   const [armory, setArmory] = useState<ArmoryState>(() => loadArmory());
   const [armoryOpen, setArmoryOpen] = useState(false);
   const [lastHit, setLastHit] = useState<HitEvent | null>(null);
+  const [bombBanner, setBombBanner] = useState<string | null>(null);
   const youRef = useRef("");
   youRef.current = you;
   const net = useRef<Net | null>(null);
@@ -97,6 +98,16 @@ export default function App() {
       else if (m.type === "bomb_state" && m.bomb_state) {
         if (typeof m.now === "number") offset.current = m.now - Date.now() / 1000;
         setState(prev => (prev ? { ...prev, bomb_state: m.bomb_state } : prev));
+      }
+      else if (m.type === "bomb_planted") {
+        if (typeof m.now === "number") offset.current = m.now - Date.now() / 1000;
+        if (m.bomb_state) {
+          setState(prev => (prev ? { ...prev, bomb_state: m.bomb_state } : prev));
+        }
+        const text = typeof m.message === "string" && m.message ? m.message : "The bomb has been planted";
+        setBombBanner(text);
+        sfx.count();
+        window.setTimeout(() => setBombBanner(prev => (prev === text ? null : prev)), 3200);
       }
       else if (m.type === "round_reward" && typeof m.coins === "number") {
         setArmory(prev => ({ ...prev, coins: prev.coins + m.coins }));
@@ -233,6 +244,11 @@ export default function App() {
           onEquip={equipWeapon}
           onClose={() => setArmoryOpen(false)}
         />
+      )}
+      {bombBanner && (
+        <div className="pointer-events-none fixed left-1/2 top-16 z-40 -translate-x-1/2 rounded-full border border-red-400/80 bg-red-950/90 px-5 py-2 text-center text-sm font-black uppercase tracking-[0.18em] text-red-100 shadow-[0_0_28px_rgba(239,68,68,0.65)] backdrop-blur-md">
+          {bombBanner}
+        </div>
       )}
       {status && <div className="glass fixed left-1/2 top-24 -translate-x-1/2 px-4 py-2 text-sm z-20">{status}</div>}
     </main>

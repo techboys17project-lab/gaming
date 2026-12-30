@@ -10,6 +10,7 @@ interface Props {
   weapon: Weapon;
   ownedWeapons: Weapon[];
   bombEquipped: boolean;
+  plantHoldProgress: number;
   soloWave: number;
   soloScore: number;
   coins: number;
@@ -146,9 +147,13 @@ export default function HUD(p: Props) {
   const bombLeft = bs && bs.bomb_status === "planted" ? Math.max(0, bs.bomb_expires_at - serverNow) : 0;
   const phaseLeft = bs ? Math.max(0, bs.phase_ends_at - serverNow) : 0;
   const isCarrier = isBomb && Boolean(bs?.carrier_id) && me.id === bs?.carrier_id && bs?.bomb_status === "unplanted" && isAlive;
+  const holdingBomb = isCarrier && p.bombEquipped;
   const carrierPlayer = isBomb && bs?.carrier_id ? state.players.find(pl => pl.id === bs.carrier_id) : null;
   const canPlant = isCarrier && bs?.phase === "live" && Boolean(p.insideSpot);
   const canDefuse = isBomb && bs?.phase === "live" && bs.bomb_status === "planted" && myTeam === "rescuers" && isAlive;
+  const plantRingPct = Math.max(0, Math.min(1, holdingBomb ? Math.max(p.plantHoldProgress, bs?.plant_progress ?? 0) : bs?.plant_progress ?? 0));
+  const ringR = 44;
+  const ringC = 2 * Math.PI * ringR;
 
   return (
     <div ref={rootRef} className={`pointer-events-none absolute inset-0 overflow-hidden ${lowHp ? "low-hp" : ""}`}>
@@ -363,8 +368,8 @@ export default function HUD(p: Props) {
         </div>
       )}
 
-      {/* Bomb Mode: Single thumb-friendly PLANT / DEFUSE hold button (carrier inside A/B/C or rescuer only) */}
-      {!editing && (canPlant || canDefuse) && bs && (
+      {/* Bomb Mode: Single thumb-friendly PLANT / DEFUSE hold button (hidden when holdingBomb since circular right-side PLANT replaces FIRE) */}
+      {!editing && ((!holdingBomb && canPlant) || canDefuse) && bs && (
         <button
           onPointerDown={e => {
             e.preventDefault();
@@ -581,8 +586,62 @@ export default function HUD(p: Props) {
         </div>
       )}
 
-      {/* Right-thumb FIRE button (PUBG style — hidden while spectating in Bomb Mode) */}
-      {!spectating && (
+      {/* Right-thumb FIRE button — replaced by circular PLANT hold button with 3s progress ring while BOMB is equipped */}
+      {!spectating && (holdingBomb ? (
+        <button
+          style={posStyle("fire")}
+          disabled={!editing && !canPlant}
+          onPointerDown={
+            editing
+              ? startDrag("fire")
+              : e => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!canPlant) return;
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  p.onBombPlant(true);
+                }
+          }
+          onPointerMove={onDrag("fire")}
+          onPointerUp={editing ? endDrag : e => { e.stopPropagation(); p.onBombPlant(false); }}
+          onPointerCancel={editing ? endDrag : () => p.onBombPlant(false)}
+          onPointerLeave={editing ? endDrag : () => p.onBombPlant(false)}
+          aria-label="Hold to plant bomb"
+          className={`tac-btn pointer-events-auto absolute h-24 w-24 border-2 ${
+            editing
+              ? "edit-ring bg-amber-400/20 text-amber-200"
+              : canPlant
+                ? plantRingPct > 0
+                  ? "border-red-400/90 bg-red-950/65 text-red-100 shadow-[0_0_32px_rgba(239,68,68,0.55)]"
+                  : "border-amber-300/90 bg-slate-950/60 text-amber-200 shadow-[0_0_26px_rgba(251,191,36,0.35)] active:bg-amber-500/30"
+                : "border-slate-500/40 bg-slate-950/45 text-slate-400 opacity-50"
+          }`}
+        >
+          {/* 3-second circular progress ring */}
+          <svg viewBox="0 0 96 96" className="pointer-events-none absolute inset-0 h-full w-full -rotate-90">
+            <circle cx="48" cy="48" r={ringR} fill="none" stroke="rgba(148,163,184,0.22)" strokeWidth="4.5" />
+            {plantRingPct > 0 && (
+              <circle
+                cx="48"
+                cy="48"
+                r={ringR}
+                fill="none"
+                stroke={plantRingPct > 0.72 ? "#ef4444" : "#fbbf24"}
+                strokeWidth="4.5"
+                strokeLinecap="round"
+                strokeDasharray={ringC}
+                strokeDashoffset={ringC * (1 - plantRingPct)}
+              />
+            )}
+          </svg>
+          <div className="relative z-10 flex flex-col items-center gap-0.5">
+            <img src="/assets/bomb.png" alt="Bomb" className="h-9 w-9 object-contain drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]" />
+            <span className="text-[9px] font-black tracking-widest">
+              {plantRingPct > 0 ? `${Math.round(plantRingPct * 100)}%` : "PLANT"}
+            </span>
+          </div>
+        </button>
+      ) : (
       <button
         style={posStyle("fire")}
         disabled={!editing && !isAlive}
@@ -611,10 +670,10 @@ export default function HUD(p: Props) {
           <span className="-mt-1 text-[9px] font-black tracking-widest opacity-85">FIRE</span>
         </div>
       </button>
-      )}
+      ))}
 
-      {/* Optional Left-side FIRE button (PUBG dual-trigger style — hidden while spectating) */}
-      {!spectating && (settings.leftFire || editing) && (
+      {/* Optional Left-side FIRE button (PUBG dual-trigger style — hidden while spectating or holding bomb) */}
+      {!spectating && !holdingBomb && (settings.leftFire || editing) && (
         <button
           style={{ ...posStyle("fireLeft"), opacity: settings.leftFire ? 1 : 0.4 }}
           disabled={!editing && !me.hp}
@@ -645,8 +704,8 @@ export default function HUD(p: Props) {
         </button>
       )}
 
-      {/* AIM / ADS Scope button */}
-      {!spectating && (
+      {/* AIM / ADS Scope button (hidden while spectating or holding bomb) */}
+      {!spectating && !holdingBomb && (
       <button
         style={posStyle("ads")}
         disabled={!editing && !isAlive}
@@ -679,8 +738,8 @@ export default function HUD(p: Props) {
       </button>
       )}
 
-      {/* RELOAD button */}
-      {!spectating && (
+      {/* RELOAD button (hidden while spectating or holding bomb) */}
+      {!spectating && !holdingBomb && (
       <button
         style={posStyle("reload")}
         disabled={!editing && !isAlive}
@@ -718,9 +777,10 @@ export default function HUD(p: Props) {
       </button>
       )}
 
-      {/* Bottom-center Weapon Switch + Ammo pip bar (hidden while spectating) */}
+      {/* Bottom-center Weapon Switch + Ammo pip bar (hidden while spectating; ammo readout hidden while BOMB is equipped) */}
       {!spectating && (
       <div className="safe pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-1.5">
+        {!holdingBomb && (
         <div className="tac-pill flex flex-col items-center gap-1 px-3.5 py-1.5">
           <div className="flex items-center gap-2">
             <span className="text-[10px] font-black uppercase tracking-widest text-cyan-300">
@@ -748,6 +808,7 @@ export default function HUD(p: Props) {
             ))}
           </div>
         </div>
+        )}
         {!editing && (p.ownedWeapons.length > 1 || isCarrier) && (
           <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-slate-400/25 bg-slate-950/65 p-1 backdrop-blur-md">
             {p.ownedWeapons.map((w, idx) => (

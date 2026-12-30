@@ -155,6 +155,9 @@ export default function ArenaCanvas(props: Props) {
   const [ads, setAds] = useState(false);
   const [weapon, setWeapon] = useState<Weapon>(props.armory.equipped);
   const [bombEquipped, setBombEquipped] = useState(false);
+  const [plantHoldProgress, setPlantHoldProgress] = useState(0);
+  const plantHoldRaf = useRef<number | null>(null);
+  const plantHoldStart = useRef<number | null>(null);
   const [lockedId, setLockedId] = useState<string>("");
   const [spectateId, setSpectateId] = useState<string>("");
   const [reticleZone, setReticleZone] = useState<HitZone>("body");
@@ -171,6 +174,19 @@ export default function ArenaCanvas(props: Props) {
     setWeapon(props.armory.equipped);
   }, [props.armory.equipped]);
 
+  const cancelPlantHold = () => {
+    const wasHolding = plantHoldStart.current !== null || plantHoldRaf.current !== null;
+    if (plantHoldRaf.current !== null) {
+      cancelAnimationFrame(plantHoldRaf.current);
+      plantHoldRaf.current = null;
+    }
+    plantHoldStart.current = null;
+    setPlantHoldProgress(0);
+    if (wasHolding) {
+      live.current.send({ type: "bomb_plant_cancel", active: false });
+    }
+  };
+
   // Auto-unequip bomb slot once planted, eliminated, or no longer carrier.
   useEffect(() => {
     const bs = props.state.bomb_state;
@@ -180,8 +196,13 @@ export default function ArenaCanvas(props: Props) {
       bs?.carrier_id === props.me.id &&
       props.me.alive !== false &&
       props.me.hp > 0;
-    if (!stillCarrier && bombEquipped) setBombEquipped(false);
+    if (!stillCarrier && bombEquipped) {
+      cancelPlantHold();
+      setBombEquipped(false);
+    }
   }, [props.state.mode, props.state.bomb_state?.bomb_status, props.state.bomb_state?.carrier_id, props.me.id, props.me.alive, props.me.hp, bombEquipped]);
+
+  useEffect(() => () => cancelPlantHold(), []);
 
   // Friendly fire guard: teammates (matching team in bomb mode, or matching color in pvp) are NEVER hostile.
   const isTeammate = (p: Player) =>
@@ -784,7 +805,9 @@ export default function ArenaCanvas(props: Props) {
         anchorRef.current = { mx: cx, my: h * 0.88, sx: cx + 40, sy: h * 0.8 };
       }
 
-      if (sniperScoped) {
+      if (holdingBomb) {
+        // Hide center aim crosshair/reticle while BOMB is equipped.
+      } else if (sniperScoped) {
         drawSniperScope(g, w, h, adsAmt);
       } else {
         if (adsAmt > 0.05) {
@@ -871,6 +894,7 @@ export default function ArenaCanvas(props: Props) {
   }, []);
 
   const selectWeapon = (w: Weapon) => {
+    cancelPlantHold();
     setBombEquipped(false);
     if (w === weaponRef.current || !props.armory.owned.includes(w)) return;
     setWeapon(w);
@@ -1121,6 +1145,59 @@ export default function ArenaCanvas(props: Props) {
     if (dist <= sp.radius_m) insideSpot = sp.id;
   }
 
+  const isInsideBombSpot = () => {
+    const spots = live.current.state.mode === "bomb" ? live.current.state.bomb_state?.spots ?? [] : [];
+    return spots.some(sp => Math.hypot(playerPos.current.x - sp.x, playerPos.current.y - sp.y) <= sp.radius_m);
+  };
+
+  const handleBombPlant = (active: boolean) => {
+    if (!active) {
+      cancelPlantHold();
+      return;
+    }
+    const { state, me } = live.current;
+    const bs = state.bomb_state;
+    const ok =
+      state.mode === "bomb" &&
+      bs?.phase === "live" &&
+      bs?.bomb_status === "unplanted" &&
+      bs?.carrier_id === me.id &&
+      me.alive !== false &&
+      me.hp > 0 &&
+      isInsideBombSpot();
+    if (!ok) {
+      cancelPlantHold();
+      return;
+    }
+    if (plantHoldStart.current !== null) return;
+    plantHoldStart.current = performance.now();
+    setPlantHoldProgress(0);
+    live.current.send({ type: "bomb_plant_start", active: true, x: playerPos.current.x, y: playerPos.current.y });
+    const step = () => {
+      if (plantHoldStart.current === null) return;
+      const curBs = live.current.state.bomb_state;
+      if (
+        curBs?.phase !== "live" ||
+        curBs?.bomb_status !== "unplanted" ||
+        curBs?.carrier_id !== live.current.me.id ||
+        live.current.me.alive === false ||
+        live.current.me.hp <= 0 ||
+        !isInsideBombSpot()
+      ) {
+        cancelPlantHold();
+        return;
+      }
+      const p = Math.min(1, (performance.now() - plantHoldStart.current) / 3000);
+      setPlantHoldProgress(p);
+      if (p < 1) {
+        plantHoldRaf.current = requestAnimationFrame(step);
+      } else {
+        plantHoldRaf.current = null;
+      }
+    };
+    plantHoldRaf.current = requestAnimationFrame(step);
+  };
+
   return (
     <div
       className="relative h-full overflow-hidden"
@@ -1170,6 +1247,7 @@ export default function ArenaCanvas(props: Props) {
         weapon={weapon}
         ownedWeapons={props.armory.owned}
         bombEquipped={bombEquipped}
+        plantHoldProgress={plantHoldProgress}
         soloWave={soloWave}
         soloScore={soloScore}
         coins={props.armory.coins}
@@ -1191,9 +1269,7 @@ export default function ArenaCanvas(props: Props) {
         onCycleSpectate={cycleSpectate}
         onToggleNightVision={() => setNightVision(v => !v)}
         onOpenArmory={() => { setAds(false); stopAutoFire(); setArmoryOpen(true); }}
-        onBombPlant={active =>
-          props.send({ type: "bomb_plant", active, x: playerPos.current.x, y: playerPos.current.y })
-        }
+        onBombPlant={active => handleBombPlant(active)}
         onBombDefuse={active => props.send({ type: "bomb_defuse", active })}
         onFireDown={handleFireDown}
         onFireUp={stopAutoFire}

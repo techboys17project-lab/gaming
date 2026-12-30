@@ -179,6 +179,7 @@ class Room:
         s.phase_ends_at = 0.0
         s.bomb_status = "unplanted"
         s.plant_progress = 0.0
+        s.plant_started_at = 0.0
         s.defuse_progress = 0.0
         s.bomb_expires_at = 0.0
         s.planter_id = None
@@ -290,6 +291,7 @@ class Room:
         s.phase_ends_at = now + BUY_SECONDS
         s.bomb_status = "unplanted"
         s.plant_progress = 0.0
+        s.plant_started_at = 0.0
         s.defuse_progress = 0.0
         s.bomb_expires_at = 0.0
         s.planter_id = None
@@ -394,23 +396,41 @@ class Room:
                         else:
                             await s.start_bomb_round(now)
                     elif s.phase == "live":
-                        # Channeling bomb plant (attackers only)
+                        # Channeling bomb plant (attackers only, strict 3.0s server-validated hold)
                         if s.bomb_status == "unplanted" and s.planter_id:
                             pl = s.players.get(s.planter_id)
-                            if not pl or not pl.ws or not pl.alive or not pl.hp or pl.team != "attackers":
+                            still_inside = False
+                            if pl:
+                                for sp in s.spots:
+                                    if math.hypot(pl.pos_x - sp["x"], pl.pos_y - sp["y"]) <= sp["radius_m"]:
+                                        still_inside = True
+                                        break
+                            if not pl or not pl.ws or not pl.alive or not pl.hp or pl.team != "attackers" or pl.pub != s.carrier_id or not still_inside:
                                 s.planter_id = None
                                 s.plant_progress = 0.0
-                            else:
-                                s.plant_progress = min(1.0, s.plant_progress + dt / PLANT_SECONDS)
+                                s.plant_started_at = 0.0
                                 s.dirty = True
-                                if s.plant_progress >= 1.0:
+                            else:
+                                elapsed = max(0.0, now - s.plant_started_at) if s.plant_started_at else 0.0
+                                s.plant_progress = min(1.0, elapsed / PLANT_SECONDS)
+                                s.dirty = True
+                                if elapsed >= PLANT_SECONDS:
                                     s.bomb_status = "planted"
                                     s.bomb_expires_at = now + BOMB_TIMER
                                     s.planter_id = None
+                                    s.plant_started_at = 0.0
                                     s.carrier_id = None
-                                    await s.send_bomb_state()
-                        elif s.plant_progress > 0 and s.bomb_status == "unplanted":
+                                    planted_msg = {
+                                        "type": "bomb_planted",
+                                        "message": "The bomb has been planted",
+                                        "spot": s.planted_spot,
+                                        "bomb_state": s.bomb_state(),
+                                        "now": now,
+                                    }
+                                    await asyncio.gather(*(s.send(p, planted_msg) for p in s.online()))
+                        elif (s.plant_progress > 0 or s.plant_started_at > 0) and s.bomb_status == "unplanted":
                             s.plant_progress = 0.0
+                            s.plant_started_at = 0.0
                             s.dirty = True
 
                         # Channeling bomb defuse (rescuers only)
@@ -503,12 +523,13 @@ class Room:
                         and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
                     s.anchor = {"lat": round(float(lat), 7), "lng": round(float(lng), 7)}
             s.start_bomb_match(m.get("duration", s.duration))
-        elif a == "bomb_plant" and s.mode == "bomb":
-            active = bool(m.get("active", True))
+        elif a in ("bomb_plant", "bomb_plant_start", "bomb_plant_cancel") and s.mode == "bomb":
+            active = False if a == "bomb_plant_cancel" else True if a == "bomb_plant_start" else bool(m.get("active", True))
             if not active:
                 if s.planter_id == pid:
                     s.planter_id = None
                     s.plant_progress = 0.0
+                    s.plant_started_at = 0.0
                     s.dirty = True
                 await s.send_bomb_state()
                 return
@@ -534,8 +555,14 @@ class Room:
                     inside_spot = sp["id"]
                     break
             if not inside_spot:
+                s.planter_id = None
+                s.plant_progress = 0.0
+                s.plant_started_at = 0.0
                 await s.send(p, {"type": "bomb_error", "message": "Must be inside spot A, B, or C"})
                 return
+            if s.planter_id != pid or s.plant_started_at <= 0:
+                s.plant_started_at = now
+                s.plant_progress = 0.0
             s.planter_id = pid
             s.planted_spot = inside_spot
             s.dirty = True
