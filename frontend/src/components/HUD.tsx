@@ -400,28 +400,104 @@ export default function HUD(p: Props) {
         </button>
       )}
 
-      {/* Top-left 50m surrounding minimap in Bomb Mode showing A, B, C, player yaw, and armed pulse */}
+      {/* Top-left 50m real-map tactical radar in Bomb Mode showing tiles, players, road-center A/B/C, yaw, and armed pulse */}
       {!editing && isBomb && bs && (() => {
         const radiusM = bs.radius_meters || 50;
         const size = 96;
         const half = size / 2;
-        const maxR = half - 10;
+        const maxR = half - 8;
+        const anchor = bs.anchor ?? { lat: 13.0827, lng: 80.2707 };
+        const zoom = 18;
+        const n = 2 ** zoom;
+        const latRad = (anchor.lat * Math.PI) / 180;
+        const tileX = ((anchor.lng + 180) / 360) * n;
+        const tileY = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+        const metersPerPxAtTile = (156543.03392 * Math.cos(latRad)) / n;
+        const pxPerMeter = maxR / radiusM;
+        const tileDrawSize = 256 * metersPerPxAtTile * pxPerMeter;
+        const baseTx = Math.floor(tileX);
+        const baseTy = Math.floor(tileY);
+        const fracX = tileX - baseTx;
+        const fracY = tileY - baseTy;
+        const tiles: Array<{ key: string; x: number; y: number; url: string }> = [];
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const tx = ((baseTx + dx) % n + n) % n;
+            const ty = baseTy + dy;
+            if (ty < 0 || ty >= n) continue;
+            tiles.push({
+              key: `${tx}-${ty}`,
+              x: half + (dx - fracX) * tileDrawSize,
+              y: half + (dy - fracY) * tileDrawSize,
+              url: `https://basemaps.cartocdn.com/dark_all/${zoom}/${tx}/${ty}.png`,
+            });
+          }
+        }
+        const radarPlayers = state.players.filter(pl => pl.id !== me.id && (pl.online || pl.is_bot) && pl.hp > 0 && pl.alive !== false);
         return (
           <div
-            className="tac-pill pointer-events-none fixed left-3 top-[66px] z-20 flex flex-col items-center rounded-full p-1"
+            className="tac-pill pointer-events-none fixed left-3 top-[66px] z-20 flex flex-col items-center rounded-full p-1 shadow-[0_6px_24px_rgba(2,6,23,0.75)]"
             style={{ width: size + 8, height: size + 8 }}
           >
             <svg viewBox={`0 0 ${size} ${size}`} className="h-full w-full overflow-visible">
-              <circle cx={half} cy={half} r={maxR} fill="rgba(2,6,23,0.72)" stroke="rgba(148,163,184,0.35)" strokeWidth="1" />
-              <circle cx={half} cy={half} r={maxR * 0.5} fill="none" stroke="rgba(148,163,184,0.2)" strokeDasharray="2 2" strokeWidth="1" />
-              <line x1={half - maxR} y1={half} x2={half + maxR} y2={half} stroke="rgba(148,163,184,0.14)" strokeWidth="1" />
-              <line x1={half} y1={half - maxR} x2={half} y2={half + maxR} stroke="rgba(148,163,184,0.14)" strokeWidth="1" />
+              <defs>
+                <clipPath id="bomb-radar-clip">
+                  <circle cx={half} cy={half} r={maxR} />
+                </clipPath>
+                <radialGradient id="bomb-radar-vignette" cx="50%" cy="50%" r="50%">
+                  <stop offset="62%" stopColor="rgba(2,6,23,0.12)" />
+                  <stop offset="100%" stopColor="rgba(2,6,23,0.68)" />
+                </radialGradient>
+              </defs>
+              {/* Dark fallback backing */}
+              <circle cx={half} cy={half} r={maxR} fill="#0b1220" />
+              {/* Real dark tactical map tiles aligned to bs.anchor */}
+              <g clipPath="url(#bomb-radar-clip)">
+                {tiles.map(tile => (
+                  <image
+                    key={tile.key}
+                    href={tile.url}
+                    x={tile.x}
+                    y={tile.y}
+                    width={tileDrawSize}
+                    height={tileDrawSize}
+                    preserveAspectRatio="none"
+                    opacity={0.92}
+                  />
+                ))}
+                <circle cx={half} cy={half} r={maxR} fill="url(#bomb-radar-vignette)" />
+              </g>
+              {/* Subtle tactical rings & crosshairs */}
+              <circle cx={half} cy={half} r={maxR} fill="none" stroke="rgba(148,163,184,0.45)" strokeWidth="1" />
+              <circle cx={half} cy={half} r={maxR * 0.5} fill="none" stroke="rgba(148,163,184,0.22)" strokeDasharray="2 2" strokeWidth="0.9" />
+              <line x1={half - maxR} y1={half} x2={half + maxR} y2={half} stroke="rgba(148,163,184,0.14)" strokeWidth="0.8" />
+              <line x1={half} y1={half - maxR} x2={half} y2={half + maxR} stroke="rgba(148,163,184,0.14)" strokeWidth="0.8" />
+              {/* Teammate & opponent blips */}
+              {radarPlayers.map((pl, idx) => {
+                const ally = pl.team === myTeam;
+                const angDeg = pl.yaw ?? (idx * 137.5) % 360;
+                const angRad = (angDeg * Math.PI) / 180;
+                const rDist = ally ? maxR * 0.28 : maxR * 0.58;
+                const px = half + Math.sin(angRad) * rDist;
+                const py = half - Math.cos(angRad) * rDist;
+                return (
+                  <circle
+                    key={pl.id}
+                    cx={px}
+                    cy={py}
+                    r={ally ? 2.4 : 2.6}
+                    fill={ally ? "#34d399" : HEX[pl.color] ?? "#f43f5e"}
+                    stroke="rgba(2,6,23,0.9)"
+                    strokeWidth="0.8"
+                  />
+                );
+              })}
               {/* Player yaw FOV cone + center arrow */}
               <g transform={`translate(${half}, ${half}) rotate(${p.playerYaw})`}>
                 <path d="M 0 0 L -14 -30 A 33 33 0 0 1 14 -30 Z" fill="rgba(34,211,238,0.18)" />
                 <polygon points="0,-6 4,4 0,2 -4,4" fill="#22d3ee" />
               </g>
-              {/* Bomb spots A, B, C scaled to 50m radius */}
+              {/* Bomb spots A, B, C snapped to road centerlines */}
               {bs.spots.map(sp => {
                 const sx = half + (sp.x / radiusM) * maxR;
                 const sy = half + (sp.y / radiusM) * maxR;
@@ -429,21 +505,31 @@ export default function HUD(p: Props) {
                 const fill = armed ? "#f43f5e" : "#fbbf24";
                 return (
                   <g key={sp.id}>
+                    {/* Subtle road-center ring */}
+                    <circle
+                      cx={sx}
+                      cy={sy}
+                      r="9.5"
+                      fill="none"
+                      stroke={armed ? "rgba(244,63,94,0.45)" : "rgba(251,191,36,0.32)"}
+                      strokeWidth="0.9"
+                      strokeDasharray={sp.on_road ? undefined : "2 1.5"}
+                    />
                     {armed && (
-                      <circle cx={sx} cy={sy} r="10" fill="none" stroke="#f43f5e" strokeWidth="2" className="animate-ping" />
+                      <circle cx={sx} cy={sy} r="11" fill="none" stroke="#f43f5e" strokeWidth="2" className="animate-ping" />
                     )}
-                    <circle cx={sx} cy={sy} r="6.5" fill={armed ? "rgba(244,63,94,0.35)" : "rgba(251,191,36,0.22)"} stroke={fill} strokeWidth="1.5" />
+                    <circle cx={sx} cy={sy} r="6.2" fill={armed ? "rgba(244,63,94,0.4)" : "rgba(2,6,23,0.68)"} stroke={fill} strokeWidth="1.4" />
                     {armed ? (
                       <image href="/assets/bomb.png" x={sx - 6} y={sy - 6} width="12" height="12" preserveAspectRatio="xMidYMid meet" />
                     ) : (
-                      <text x={sx} y={sy + 3} textAnchor="middle" fill="#fff" fontSize="8" fontWeight="900">
+                      <text x={sx} y={sy + 2.8} textAnchor="middle" fill="#fff" fontSize="7.8" fontWeight="900">
                         {sp.id}
                       </text>
                     )}
                   </g>
                 );
               })}
-              <text x={half} y={size - 2} textAnchor="middle" fill="rgba(148,163,184,0.8)" fontSize="7" fontWeight="700">
+              <text x={half} y={size - 1.5} textAnchor="middle" fill="rgba(226,232,240,0.85)" fontSize="6.8" fontWeight="700">
                 {radiusM}m
               </text>
             </svg>

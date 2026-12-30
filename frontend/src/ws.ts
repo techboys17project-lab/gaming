@@ -8,13 +8,22 @@ function parseBombState(raw: any): BombState | undefined {
         .filter((sp: any) => sp && (sp.id === "A" || sp.id === "B" || sp.id === "C"))
         .map((sp: any) => ({
           id: sp.id,
+          ...(typeof sp.lat === "number" ? { lat: sp.lat } : {}),
+          ...(typeof sp.lng === "number" ? { lng: sp.lng } : {}),
           distance_m: Number(sp.distance_m) || 35,
           angle_deg: Number(sp.angle_deg) || 0,
           x: Number(sp.x) || 0,
           y: Number(sp.y) || 0,
-          radius_m: Number(sp.radius_m) || 4,
+          z: typeof sp.z === "number" ? sp.z : Number(sp.y) || 0,
+          radius_m: Number(sp.radius_m) || Number(sp.radius) || 4,
+          radius: Number(sp.radius) || Number(sp.radius_m) || 4,
+          ...(typeof sp.on_road === "boolean" ? { on_road: sp.on_road } : {}),
         }))
     : [];
+  const anchor =
+    raw.anchor && typeof raw.anchor.lat === "number" && typeof raw.anchor.lng === "number"
+      ? { lat: raw.anchor.lat, lng: raw.anchor.lng }
+      : undefined;
   const phase =
     raw.phase === "buy" || raw.phase === "live" || raw.phase === "round_over" || raw.phase === "lobby"
       ? raw.phase
@@ -41,6 +50,7 @@ function parseBombState(raw: any): BombState | undefined {
     site_yaw: Number(raw.site_yaw) || 0,
     site_pitch: Number(raw.site_pitch) || 0,
     radius_meters: Number(raw.radius_meters) || 50,
+    ...(anchor ? { anchor } : {}),
     spots,
     planted_spot: raw.planted_spot === "A" || raw.planted_spot === "B" || raw.planted_spot === "C" ? raw.planted_spot : null,
     carrier_id: typeof raw.carrier_id === "string" && raw.carrier_id ? raw.carrier_id : null,
@@ -181,6 +191,10 @@ export class Net {
 
   sendBombDefuse(active: boolean) {
     this.send({ type: "bomb_defuse", active });
+  }
+
+  sendSetAnchor(lat: number, lng: number) {
+    this.send({ type: "set_anchor", lat, lng });
   }
 
   sendSwitchTeam(team: Team, target_id?: string) {

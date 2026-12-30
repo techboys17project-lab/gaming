@@ -235,8 +235,28 @@ export default function ArenaCanvas(props: Props) {
     tracers: [] as Tracer[],
   });
   const seenHitId = useRef("");
+  const anchorSentRef = useRef(false);
   useEffect(() => { fx.current.ammo = props.me.ammo; }, [props.me]);
   useEffect(() => { saveSettings(settings); }, [settings]);
+
+  // Host geolocation anchor for Bomb Mode real-map road-center spots (silent fallback).
+  useEffect(() => {
+    if (props.state.mode !== "bomb" || props.state.host !== props.me.id || anchorSentRef.current) return;
+    if (!("geolocation" in navigator)) return;
+    anchorSentRef.current = true;
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        const { latitude, longitude } = pos.coords;
+        if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
+          live.current.send({ type: "set_anchor", lat: latitude, lng: longitude });
+        }
+      },
+      () => {
+        // Keep server fallback anchor if geolocation is denied or unavailable.
+      },
+      { enableHighAccuracy: false, timeout: 4000, maximumAge: 60000 }
+    );
+  }, [props.state.mode, props.state.host, props.me.id]);
 
   // Initialize solo Robots & Zombies wave when entering Single-Player mode.
   useEffect(() => {

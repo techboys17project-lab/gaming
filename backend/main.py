@@ -1,9 +1,125 @@
-import asyncio, json, math, os, random, re, time, uuid
+import asyncio, json, math, os, random, re, time, urllib.parse, urllib.request, uuid
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+
+DEFAULT_ANCHOR = {"lat": 13.0827, "lng": 80.2707}
+OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+SPOT_MIN_M, SPOT_MAX_M, SPOT_RADIUS_M, SPOT_MIN_SEP_M = 30.0, 50.0, 4.0, 24.0
+
+def meters_to_latlng(lat0: float, lng0: float, x_m: float, y_m: float) -> tuple[float, float]:
+    # Radar convention: +x = East (m), +y/+z = South (m)
+    dlat = -y_m / 111320.0
+    cos_lat = max(0.01, math.cos(math.radians(lat0)))
+    dlng = x_m / (111320.0 * cos_lat)
+    return round(lat0 + dlat, 7), round(lng0 + dlng, 7)
+
+def latlng_to_meters(lat0: float, lng0: float, lat: float, lng: float) -> tuple[float, float]:
+    cos_lat = max(0.01, math.cos(math.radians(lat0)))
+    x_m = (lng - lng0) * 111320.0 * cos_lat
+    y_m = -(lat - lat0) * 111320.0
+    return x_m, y_m
+
+def _build_spot(label: str, lat0: float, lng0: float, x_m: float, y_m: float, on_road: bool, lat: float | None = None, lng: float | None = None) -> dict:
+    dist = round(math.hypot(x_m, y_m), 1)
+    ang = round((math.degrees(math.atan2(x_m, -y_m))) % 360.0, 1)
+    slat, slng = (round(lat, 7), round(lng, 7)) if lat is not None and lng is not None else meters_to_latlng(lat0, lng0, x_m, y_m)
+    rx, ry = round(x_m, 1), round(y_m, 1)
+    return {
+        "id": label,
+        "lat": slat,
+        "lng": slng,
+        "x": rx,
+        "y": ry,
+        "z": ry,
+        "distance_m": dist,
+        "angle_deg": ang,
+        "radius_m": SPOT_RADIUS_M,
+        "radius": SPOT_RADIUS_M,
+        "on_road": on_road,
+    }
+
+def _fallback_road_spots(anchor: dict, existing: list[dict] | None = None, round_seed: int = 1) -> list[dict]:
+    # Deterministic fallback road-center segments at 30-50m (>= 100 deg separation).
+    lat0, lng0 = float(anchor["lat"]), float(anchor["lng"])
+    chosen: list[dict] = list(existing) if existing else []
+    rng = random.Random(f"{lat0:.5f}:{lng0:.5f}:{round_seed}")
+    base_angle = rng.uniform(0.0, 360.0)
+    fallback_candidates = []
+    for offset in (0.0, 118.0, 236.0, 60.0, 178.0, 296.0):
+        ang = (base_angle + offset + rng.uniform(-10.0, 10.0)) % 360.0
+        dist = rng.uniform(33.0, 47.0)
+        rad = math.radians(ang)
+        fallback_candidates.append((math.sin(rad) * dist, -math.cos(rad) * dist))
+    labels = ("A", "B", "C")
+    for x_m, y_m in fallback_candidates:
+        if len(chosen) >= 3:
+            break
+        if all(math.hypot(x_m - sp["x"], y_m - sp["y"]) >= SPOT_MIN_SEP_M for sp in chosen):
+            chosen.append(_build_spot(labels[len(chosen)], lat0, lng0, x_m, y_m, on_road=False))
+    while len(chosen) < 3:
+        ang = (base_angle + len(chosen) * 120.0) % 360.0
+        dist = 38.0
+        rad = math.radians(ang)
+        chosen.append(_build_spot(labels[len(chosen)], lat0, lng0, math.sin(rad) * dist, -math.cos(rad) * dist, on_road=False))
+    return chosen
+
+def fetch_road_center_spots(anchor: dict, round_seed: int = 1) -> list[dict]:
+    lat0, lng0 = float(anchor["lat"]), float(anchor["lng"])
+    query = f'[out:json][timeout:3];way(around:70,{lat0:.6f},{lng0:.6f})["highway"];out geom;'
+    candidates: list[tuple[float, float, float, float, int]] = []
+    try:
+        data = urllib.parse.urlencode({"data": query}).encode("utf-8")
+        req = urllib.request.Request(
+            OVERPASS_URL,
+            data=data,
+            headers={"User-Agent": "WarzoneAR-BombMode/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        for el in payload.get("elements", []):
+            geom = el.get("geometry") or []
+            wid = int(el.get("id", 0))
+            for i in range(len(geom) - 1):
+                p1, p2 = geom[i], geom[i + 1]
+                mlat = (float(p1["lat"]) + float(p2["lat"])) * 0.5
+                mlng = (float(p1["lon"]) + float(p2["lon"])) * 0.5
+                x_m, y_m = latlng_to_meters(lat0, lng0, mlat, mlng)
+                dist = math.hypot(x_m, y_m)
+                if SPOT_MIN_M <= dist <= SPOT_MAX_M:
+                    candidates.append((x_m, y_m, mlat, mlng, wid))
+    except Exception:
+        candidates = []
+
+    if candidates:
+        rng = random.Random(f"{lat0:.5f}:{lng0:.5f}:{round_seed}:osm")
+        rng.shuffle(candidates)
+        chosen: list[dict] = []
+        used_ways: set[int] = set()
+        labels = ("A", "B", "C")
+        # First pass: prefer distinct road ways with >= SPOT_MIN_SEP_M separation.
+        for x_m, y_m, mlat, mlng, wid in candidates:
+            if len(chosen) >= 3:
+                break
+            if wid in used_ways:
+                continue
+            if all(math.hypot(x_m - sp["x"], y_m - sp["y"]) >= SPOT_MIN_SEP_M for sp in chosen):
+                used_ways.add(wid)
+                chosen.append(_build_spot(labels[len(chosen)], lat0, lng0, x_m, y_m, on_road=True, lat=mlat, lng=mlng))
+        # Second pass: allow same way if distinct ways weren't enough.
+        if len(chosen) < 3:
+            for x_m, y_m, mlat, mlng, _wid in candidates:
+                if len(chosen) >= 3:
+                    break
+                if all(math.hypot(x_m - sp["x"], y_m - sp["y"]) >= SPOT_MIN_SEP_M for sp in chosen):
+                    chosen.append(_build_spot(labels[len(chosen)], lat0, lng0, x_m, y_m, on_road=True, lat=mlat, lng=mlng))
+        if len(chosen) >= 3:
+            return chosen
+        return _fallback_road_spots(anchor, existing=chosen, round_seed=round_seed)
+
+    return _fallback_road_spots(anchor, round_seed=round_seed)
 
 COOLDOWN, SHIELD, MAX_HP, MAX_AMMO, RELOAD = 0.25, 2.0, 100, 12, 1.2
 WEAPONS = {
@@ -52,6 +168,7 @@ class Room:
         s.drones, s.wave, s.next_id, s.ends = [], 0, 0, 0.0
         s.bot_seq = 0
         s.duration, s.dirty, s.synced, s.idle = DURATION, True, 0.0, time.time()
+        s.anchor = dict(DEFAULT_ANCHOR)
         s.reset_bomb()
 
     def reset_bomb(s):
@@ -76,26 +193,7 @@ class Room:
         s.last_tick = time.time()
 
     def generate_spots(s):
-        # 3 polar bomb spots (A, B, C) between 30.0m and 50.0m with >= 95 deg separation.
-        base_angle = random.uniform(0.0, 360.0)
-        angles = [
-            base_angle % 360.0,
-            (base_angle + random.uniform(100.0, 130.0)) % 360.0,
-            (base_angle + random.uniform(225.0, 260.0)) % 360.0,
-        ]
-        spots = []
-        for label, ang in zip(("A", "B", "C"), angles):
-            dist = round(random.uniform(30.0, 50.0), 1)
-            rad = math.radians(ang)
-            spots.append({
-                "id": label,
-                "distance_m": dist,
-                "angle_deg": round(ang, 1),
-                "x": round(math.sin(rad) * dist, 1),
-                "y": round(-math.cos(rad) * dist, 1),
-                "radius_m": 4.0,
-            })
-        return spots
+        return _fallback_road_spots(s.anchor, round_seed=s.round_number or 1)
 
     def bomb_state(s):
         return {
@@ -112,6 +210,7 @@ class Room:
             "site_yaw": s.site_yaw,
             "site_pitch": s.site_pitch,
             "radius_meters": s.radius_meters,
+            "anchor": dict(s.anchor),
             "spots": s.spots,
             "planted_spot": s.planted_spot,
             "carrier_id": s.carrier_id,
@@ -184,7 +283,7 @@ class Room:
         s.state, s.ends, s.wave, s.drones = "COUNTDOWN", time.time() + 3, 0, []
         s.dirty = True
 
-    def start_bomb_round(s, now):
+    async def start_bomb_round(s, now):
         s.round_number += 1
         s.phase = "buy"
         s.phase_ends_at = now + BUY_SECONDS
@@ -196,7 +295,13 @@ class Room:
         s.defuser_id = None
         s.last_winner = None
         s.planted_spot = None
-        s.spots = s.generate_spots()
+        try:
+            s.spots = await asyncio.wait_for(
+                asyncio.to_thread(fetch_road_center_spots, s.anchor, s.round_number),
+                timeout=3.0,
+            )
+        except Exception:
+            s.spots = _fallback_road_spots(s.anchor, round_seed=s.round_number)
         s.site_yaw = round(((s.spots[0]["angle_deg"] + 180.0) % 360.0) - 180.0, 1)
         for p in s.players.values():
             p.hp, p.ammo, p.alive, p.reload_at, p.respawn_at, p.shield = MAX_HP, MAX_AMMO, True, 0, 0, 0
@@ -254,7 +359,7 @@ class Room:
         if s.state == "COUNTDOWN" and now >= s.ends:
             s.state, s.ends, s.dirty = "PLAYING", now + s.duration, True
             if s.mode == "coop": s.spawn_wave()
-            elif s.mode == "bomb": s.start_bomb_round(now)
+            elif s.mode == "bomb": await s.start_bomb_round(now)
         if s.state == "PLAYING":
             if now >= s.ends and s.mode != "bomb":
                 s.state, s.drones, s.dirty = "RESULTS", [], True
@@ -284,7 +389,7 @@ class Room:
                         if s.round_wins["attackers"] >= 5 or s.round_wins["rescuers"] >= 5:
                             s.state, s.started, s.phase, s.dirty = "RESULTS", False, "lobby", True
                         else:
-                            s.start_bomb_round(now)
+                            await s.start_bomb_round(now)
                     elif s.phase == "live":
                         # Channeling bomb plant (attackers only)
                         if s.bomb_status == "unplanted" and s.planter_id:
@@ -378,7 +483,22 @@ class Room:
                 if key:
                     del s.players[key]
                     s.dirty = True
+        elif a == "set_anchor" and pid == s.host and s.mode == "bomb":
+            lat, lng = m.get("lat"), m.get("lng")
+            if (isinstance(lat, (int, float)) and isinstance(lng, (int, float))
+                    and math.isfinite(lat) and math.isfinite(lng)
+                    and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+                s.anchor = {"lat": round(float(lat), 7), "lng": round(float(lng), 7)}
+                s.dirty = True
+                await s.send_bomb_state()
         elif a == "start_bomb_match" and pid == s.host and s.state == "LOBBY" and s.mode == "bomb" and not s.started:
+            anc = m.get("anchor")
+            if isinstance(anc, dict):
+                lat, lng = anc.get("lat"), anc.get("lng")
+                if (isinstance(lat, (int, float)) and isinstance(lng, (int, float))
+                        and math.isfinite(lat) and math.isfinite(lng)
+                        and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+                    s.anchor = {"lat": round(float(lat), 7), "lng": round(float(lng), 7)}
             s.start_bomb_match(m.get("duration", s.duration))
         elif a == "bomb_plant" and s.mode == "bomb":
             active = bool(m.get("active", True))
@@ -400,7 +520,9 @@ class Room:
                 await s.send(p, {"type": "bomb_error", "message": "Eliminated players cannot plant"})
                 return
             # (c) Strict spot distance check (must be inside spot A, B, or C radius)
-            if isinstance(m.get("x"), (int, float)) and isinstance(m.get("y"), (int, float)):
+            if isinstance(m.get("lat"), (int, float)) and isinstance(m.get("lng"), (int, float)):
+                p.pos_x, p.pos_y = latlng_to_meters(s.anchor["lat"], s.anchor["lng"], float(m["lat"]), float(m["lng"]))
+            elif isinstance(m.get("x"), (int, float)) and isinstance(m.get("y"), (int, float)):
                 p.pos_x = float(m["x"])
                 p.pos_y = float(m["y"])
             inside_spot = None

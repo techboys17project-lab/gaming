@@ -6,11 +6,20 @@ export type BombPhase = "lobby" | "buy" | "live" | "round_over";
 export type BombStatus = "unplanted" | "planted" | "defused" | "exploded";
 export interface BombSpot {
   id: "A" | "B" | "C";
+  lat?: number;
+  lng?: number;
   distance_m: number;
   angle_deg: number;
   x: number;
   y: number;
+  z?: number;
   radius_m: number;
+  radius?: number;
+  on_road?: boolean;
+}
+export interface BombAnchor {
+  lat: number;
+  lng: number;
 }
 export interface BombState {
   started: boolean;
@@ -26,6 +35,7 @@ export interface BombState {
   site_yaw: number;
   site_pitch: number;
   radius_meters: number;
+  anchor?: BombAnchor;
   spots: BombSpot[];
   planted_spot: "A" | "B" | "C" | null;
   carrier_id: string | null;
