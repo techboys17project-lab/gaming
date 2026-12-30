@@ -117,7 +117,13 @@ export class Net {
         const players = Array.isArray(msg.players)
           ? msg.players.map((pl: any) => ({
               ...pl,
+              team: pl.team === "attackers" || pl.team === "rescuers" ? pl.team : undefined,
               alive: typeof pl.alive === "boolean" ? pl.alive : pl.hp > 0,
+              killer_id: typeof pl.killer_id === "string" && pl.killer_id ? pl.killer_id : null,
+              yaw: typeof pl.yaw === "number" ? pl.yaw : 0,
+              pitch: typeof pl.pitch === "number" ? pl.pitch : 0,
+              pos_x: typeof pl.pos_x === "number" ? pl.pos_x : 0,
+              pos_y: typeof pl.pos_y === "number" ? pl.pos_y : 0,
             }))
           : [];
         const bomb_state = parseBombState(msg.bomb_state);
@@ -134,11 +140,13 @@ export class Net {
           id: `${Date.now()}-${++this.hitSeq}`,
           shooter_id: String(msg.shooter_id ?? ""),
           target_id: String(msg.target_id ?? ""),
+          killer_id: typeof msg.killer_id === "string" && msg.killer_id ? msg.killer_id : null,
           weapon: (["pistol", "sniper", "burst", "plasma"].includes(msg.weapon) ? msg.weapon : "pistol") as Weapon,
           zone: msg.zone === "head" ? "head" : "body",
           points_delta: msg.points_delta,
           damage: typeof msg.damage === "number" ? msg.damage : 0,
           target_hp: typeof msg.target_hp === "number" ? msg.target_hp : 0,
+          ...(typeof msg.target_alive === "boolean" ? { target_alive: msg.target_alive } : {}),
           scores: msg.scores && typeof msg.scores === "object" ? msg.scores : {},
         };
         this.onMsg({ ...msg, ...hit });

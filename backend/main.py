@@ -159,6 +159,7 @@ class Player:
         s.reset()
     def reset(s):
         s.hp, s.ammo, s.score, s.alive = MAX_HP, MAX_AMMO, 0, True
+        s.killer_id = None
         s.last_fire = s.last_cooldown = s.reload_at = s.respawn_at = s.shield = s.shot = 0.0
         s.shot_weapon = "pistol"
 
@@ -224,10 +225,10 @@ class Room:
                 "left": max(0, s.ends - now), "wave": s.wave, "drones": s.drones,
                 "host": s.players[s.host].pub if s.host in s.players else None,
                 "players": [{"id": p.pub, "name": p.name, "color": p.color, "team": p.team, "is_bot": p.is_bot,
-                    "hp": p.hp, "alive": p.alive, "ammo": p.ammo, "score": p.score, "coins": p.coins,
+                    "hp": p.hp, "alive": p.alive, "killer_id": p.killer_id, "ammo": p.ammo, "score": p.score, "coins": p.coins,
                     "online": True if p.is_bot else bool(p.ws),
                     "reloading": p.reload_at > 0, "shield": p.shield > now,
-                    "yaw": p.yaw, "pitch": p.pitch, "ph": p.ph} for p in s.players.values()]}
+                    "yaw": p.yaw, "pitch": p.pitch, "pos_x": round(p.pos_x, 2), "pos_y": round(p.pos_y, 2), "ph": p.ph} for p in s.players.values()]}
         if s.mode == "bomb":
             snap["bomb_state"] = s.bomb_state()
         return snap
@@ -304,7 +305,7 @@ class Room:
             s.spots = _fallback_road_spots(s.anchor, round_seed=s.round_number)
         s.site_yaw = round(((s.spots[0]["angle_deg"] + 180.0) % 360.0) - 180.0, 1)
         for p in s.players.values():
-            p.hp, p.ammo, p.alive, p.reload_at, p.respawn_at, p.shield = MAX_HP, MAX_AMMO, True, 0, 0, 0
+            p.hp, p.ammo, p.alive, p.killer_id, p.reload_at, p.respawn_at, p.shield = MAX_HP, MAX_AMMO, True, None, 0, 0, 0
             p.pos_x, p.pos_y = 0.0, 0.0
         # Pick EXACTLY ONE random carrier from attackers (preferring alive human players).
         human_attackers = [p for p in s.players.values() if p.team == "attackers" and p.alive and not p.is_bot and p.ws]
@@ -344,10 +345,12 @@ class Room:
                 "pitch": random.uniform(-8, 22), "hp": 1 + (s.wave - 1) // 3,
                 "ph": random.uniform(0, math.tau), "zap": time.time() + random.uniform(5, 10)})
 
-    def damage(s, p, amount):
+    def damage(s, p, amount, killer_id=None):
         p.hp = max(0, p.hp - amount)
         if not p.hp:
             p.alive = False
+            if killer_id:
+                p.killer_id = killer_id
             if s.mode != "bomb":
                 p.respawn_at = time.time() + 3
         s.dirty = True
@@ -368,7 +371,7 @@ class Room:
                     if p.reload_at and now >= p.reload_at:
                         p.ammo, p.reload_at, s.dirty = MAX_AMMO, 0, True
                     if p.respawn_at and now >= p.respawn_at and s.mode != "bomb":
-                        p.hp, p.ammo, p.alive, p.respawn_at, p.reload_at = MAX_HP, MAX_AMMO, True, 0, 0
+                        p.hp, p.ammo, p.alive, p.killer_id, p.respawn_at, p.reload_at = MAX_HP, MAX_AMMO, True, None, 0, 0
                         p.shield, s.dirty = now + SHIELD, True
                 if s.mode == "coop":
                     for d in s.drones:
@@ -547,6 +550,15 @@ class Room:
                 s.defuse_progress = 0.0
                 s.dirty = True
             await s.send_bomb_state()
+        elif a == "pose":
+            if isinstance(m.get("yaw"), (int, float)) and math.isfinite(m["yaw"]):
+                p.yaw = round(float(m["yaw"]), 1)
+            if isinstance(m.get("pitch"), (int, float)) and math.isfinite(m["pitch"]):
+                p.pitch = round(max(-89.0, min(89.0, float(m["pitch"]))), 1)
+            if isinstance(m.get("x"), (int, float)) and math.isfinite(m["x"]):
+                p.pos_x = round(float(m["x"]), 2)
+            if isinstance(m.get("y"), (int, float)) and math.isfinite(m["y"]):
+                p.pos_y = round(float(m["y"]), 2)
         elif a == "fire" and alive:
             weapon = m.get("weapon") if m.get("weapon") in WEAPONS else "pistol"
             cd = WEAPONS[weapon]["cooldown"]
@@ -591,16 +603,18 @@ class Room:
                 return
             dmg = spec["head_damage"] if zone == "head" else spec["body_damage"]
             delta = spec["head_score"] if zone == "head" else spec["body_score"]
-            p.shot = 0; s.damage(t, dmg); p.score += delta; s.dirty = True
+            p.shot = 0; s.damage(t, dmg, killer_id=p.pub); p.score += delta; s.dirty = True
             hit_event = {
                 "type": "hit",
                 "shooter_id": p.pub,
                 "target_id": t.pub,
+                "killer_id": p.pub if not t.alive else None,
                 "weapon": weapon,
                 "zone": zone,
                 "points_delta": delta,
                 "damage": dmg,
                 "target_hp": t.hp,
+                "target_alive": t.alive,
                 "scores": {pl.pub: pl.score for pl in s.players.values()},
             }
             await asyncio.gather(*(s.send(pl, hit_event) for pl in s.online()))

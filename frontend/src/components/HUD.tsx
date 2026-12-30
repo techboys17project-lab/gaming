@@ -18,6 +18,8 @@ interface Props {
   targetCount: number;
   reticleZone: HitZone;
   playerYaw: number;
+  spectateTarget: Player | null;
+  spectateCount: number;
   insideSpot: "A" | "B" | "C" | null;
   nearestSpotDist: number | null;
   lastHitSummary: string | null;
@@ -26,6 +28,7 @@ interface Props {
   onSelectWeapon(w: Weapon): void;
   onSelectBomb(): void;
   onCycleTarget(): void;
+  onCycleSpectate(): void;
   onToggleNightVision(): void;
   onOpenArmory(): void;
   onBombPlant(active: boolean, x?: number, y?: number): void;
@@ -131,9 +134,13 @@ export default function HUD(p: Props) {
   const teamColor = HEX[me.color];
   const displayScore = state.mode === "coop" ? p.soloScore : me.score;
   const isBomb = state.mode === "bomb" && Boolean(state.bomb_state);
+  const isTeamMode = state.mode === "bomb" || state.mode === "pvp";
   const bs = state.bomb_state;
   const isAlive = me.alive !== false && me.hp > 0;
-  const spectating = isBomb && !isAlive;
+  const spectating = isTeamMode && !isAlive;
+  const radarYaw = spectating && p.spectateTarget ? (p.spectateTarget.yaw ?? 0) : p.playerYaw;
+  const radarCenterX = spectating && p.spectateTarget ? (p.spectateTarget.pos_x ?? 0) : 0;
+  const radarCenterY = spectating && p.spectateTarget ? (p.spectateTarget.pos_y ?? 0) : 0;
   const myTeam = me.team ?? "attackers";
   const serverNow = Date.now() / 1000;
   const bombLeft = bs && bs.bomb_status === "planted" ? Math.max(0, bs.bomb_expires_at - serverNow) : 0;
@@ -406,7 +413,12 @@ export default function HUD(p: Props) {
         const size = 96;
         const half = size / 2;
         const maxR = half - 8;
-        const anchor = bs.anchor ?? { lat: 13.0827, lng: 80.2707 };
+        const baseAnchor = bs.anchor ?? { lat: 13.0827, lng: 80.2707 };
+        const baseCosLat = Math.max(0.01, Math.cos((baseAnchor.lat * Math.PI) / 180));
+        const anchor = {
+          lat: baseAnchor.lat - radarCenterY / 111320,
+          lng: baseAnchor.lng + radarCenterX / (111320 * baseCosLat),
+        };
         const zoom = 18;
         const n = 2 ** zoom;
         const latRad = (anchor.lat * Math.PI) / 180;
@@ -492,15 +504,15 @@ export default function HUD(p: Props) {
                   />
                 );
               })}
-              {/* Player yaw FOV cone + center arrow */}
-              <g transform={`translate(${half}, ${half}) rotate(${p.playerYaw})`}>
+              {/* Player / spectated teammate yaw FOV cone + center arrow */}
+              <g transform={`translate(${half}, ${half}) rotate(${radarYaw})`}>
                 <path d="M 0 0 L -14 -30 A 33 33 0 0 1 14 -30 Z" fill="rgba(34,211,238,0.18)" />
-                <polygon points="0,-6 4,4 0,2 -4,4" fill="#22d3ee" />
+                <polygon points="0,-6 4,4 0,2 -4,4" fill={spectating && p.spectateTarget ? "#34d399" : "#22d3ee"} />
               </g>
               {/* Bomb spots A, B, C snapped to road centerlines */}
               {bs.spots.map(sp => {
-                const sx = half + (sp.x / radiusM) * maxR;
-                const sy = half + (sp.y / radiusM) * maxR;
+                const sx = half + ((sp.x - radarCenterX) / radiusM) * maxR;
+                const sy = half + ((sp.y - radarCenterY) / radiusM) * maxR;
                 const armed = bs.bomb_status === "planted" && bs.planted_spot === sp.id;
                 const fill = armed ? "#f43f5e" : "#fbbf24";
                 return (
@@ -537,15 +549,35 @@ export default function HUD(p: Props) {
         );
       })()}
 
-      {/* Bomb Mode: Clean SPECTATING overlay when eliminated (no respawn button) */}
+      {/* Team-mode: Minimal unboxed SPECTATING overlay with teammate cycle button */}
       {!editing && spectating && (
-        <div className="pointer-events-none fixed inset-x-0 top-1/3 z-20 flex flex-col items-center gap-1 text-center">
-          <div className="text-3xl font-black uppercase tracking-[0.26em] text-slate-100 [text-shadow:0_4px_18px_rgba(0,0,0,0.9)]">
-            SPECTATING
+        <div className="pointer-events-none fixed inset-x-0 top-1/3 z-20 flex flex-col items-center gap-2 text-center">
+          <div className="text-2xl font-black uppercase tracking-[0.22em] text-slate-100 [text-shadow:0_4px_18px_rgba(0,0,0,0.9)]">
+            {p.spectateTarget ? `SPECTATING: ${p.spectateTarget.name}` : "SPECTATING"}
           </div>
           <div className="text-xs font-bold uppercase tracking-widest text-slate-300/90 [text-shadow:0_2px_8px_rgba(0,0,0,0.9)]">
-            {bs?.bomb_status === "planted" ? "Bomb planted • Awaiting round end" : "Eliminated • Waiting for next round"}
+            {isBomb
+              ? bs?.bomb_status === "planted"
+                ? "Bomb planted • Awaiting round end"
+                : p.spectateTarget
+                  ? "Eliminated • Watching teammate"
+                  : "Eliminated • Waiting for next round"
+              : p.spectateTarget
+                ? "Respawning…"
+                : "Eliminated"}
           </div>
+          {p.spectateCount > 1 && (
+            <button
+              onPointerDown={e => {
+                e.preventDefault();
+                e.stopPropagation();
+                p.onCycleSpectate();
+              }}
+              className="pointer-events-auto mt-1 rounded-full border border-emerald-400/60 bg-slate-950/75 px-4 py-1 text-[11px] font-black uppercase tracking-[0.2em] text-emerald-300 backdrop-blur active:bg-emerald-500/30"
+            >
+              NEXT
+            </button>
+          )}
         </div>
       )}
 
@@ -686,7 +718,8 @@ export default function HUD(p: Props) {
       </button>
       )}
 
-      {/* Bottom-center Weapon Switch + Ammo pip bar */}
+      {/* Bottom-center Weapon Switch + Ammo pip bar (hidden while spectating) */}
+      {!spectating && (
       <div className="safe pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-1.5">
         <div className="tac-pill flex flex-col items-center gap-1 px-3.5 py-1.5">
           <div className="flex items-center gap-2">
@@ -747,6 +780,7 @@ export default function HUD(p: Props) {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

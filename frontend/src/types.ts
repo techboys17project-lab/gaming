@@ -46,14 +46,16 @@ export interface HitEvent {
   id: string;
   shooter_id: string;
   target_id: string;
+  killer_id?: string | null;
   weapon: Weapon;
   zone: HitZone;
   points_delta: number;
   damage: number;
   target_hp: number;
+  target_alive?: boolean;
   scores: Record<string, number>;
 }
-export interface Player { id: string; name: string; color: Color; team?: Team; is_bot?: boolean; hp: number; alive?: boolean; ammo: number; score: number; coins?: number; online: boolean; reloading: boolean; shield: boolean; yaw?: number; pitch?: number; ph?: number; }
+export interface Player { id: string; name: string; color: Color; team?: Team; is_bot?: boolean; hp: number; alive?: boolean; killer_id?: string | null; ammo: number; score: number; coins?: number; online: boolean; reloading: boolean; shield: boolean; yaw?: number; pitch?: number; pos_x?: number; pos_y?: number; ph?: number; }
 export interface Drone { id: number; yaw: number; pitch: number; hp: number; ph: number; }
 export interface State { code: string; state: "LOBBY" | "COUNTDOWN" | "PLAYING" | "RESULTS"; mode: Mode; now: number; left: number; wave: number; host: string; players: Player[]; drones: Drone[]; bomb_state?: BombState; }
 

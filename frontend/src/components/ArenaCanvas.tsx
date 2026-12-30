@@ -156,10 +156,12 @@ export default function ArenaCanvas(props: Props) {
   const [weapon, setWeapon] = useState<Weapon>(props.armory.equipped);
   const [bombEquipped, setBombEquipped] = useState(false);
   const [lockedId, setLockedId] = useState<string>("");
+  const [spectateId, setSpectateId] = useState<string>("");
   const [reticleZone, setReticleZone] = useState<HitZone>("body");
   const [playerYaw, setPlayerYaw] = useState(0);
   const [friendlyMsg, setFriendlyMsg] = useState<string | null>(null);
   const lastYawPush = useRef(0);
+  const lastPoseSend = useRef(0);
   const [soloWave, setSoloWave] = useState(1);
   const [soloScore, setSoloScore] = useState(0);
   const [waveBreak, setWaveBreak] = useState(false);
@@ -184,6 +186,39 @@ export default function ArenaCanvas(props: Props) {
   // Friendly fire guard: teammates (matching team in bomb mode, or matching color in pvp) are NEVER hostile.
   const isTeammate = (p: Player) =>
     props.state.mode === "bomb" ? p.team === props.me.team : p.color === props.me.color;
+  const isTeamMode = props.state.mode === "bomb" || props.state.mode === "pvp";
+  const selfAlive = props.me.alive !== false && props.me.hp > 0;
+  const livingTeammates = isTeamMode
+    ? props.state.players.filter(
+        p => p.id !== props.me.id && isTeammate(p) && (p.online || p.is_bot) && p.alive !== false && p.hp > 0
+      )
+    : [];
+  const spectateTarget =
+    isTeamMode && !selfAlive && livingTeammates.length > 0
+      ? livingTeammates.find(p => p.id === spectateId) ?? livingTeammates[0]
+      : null;
+
+  // Auto-select first living teammate and auto-advance if the watched teammate dies.
+  useEffect(() => {
+    if (!isTeamMode || selfAlive) {
+      if (spectateId) setSpectateId("");
+      return;
+    }
+    if (!livingTeammates.length) {
+      if (spectateId) setSpectateId("");
+      return;
+    }
+    if (!livingTeammates.some(p => p.id === spectateId)) {
+      setSpectateId(livingTeammates[0].id);
+    }
+  }, [isTeamMode, selfAlive, spectateId, livingTeammates.map(p => p.id).join(",")]);
+
+  const cycleSpectate = () => {
+    if (!livingTeammates.length) return;
+    const idx = livingTeammates.findIndex(p => p.id === spectateTarget?.id);
+    setSpectateId(livingTeammates[(idx + 1) % livingTeammates.length].id);
+  };
+
   const hostileOnline = props.state.players.filter(
     p => p.id !== props.me.id && !isTeammate(p) && (p.online || p.is_bot) && p.hp > 0 && p.alive !== false
   );
@@ -591,6 +626,16 @@ export default function ArenaCanvas(props: Props) {
       if (now - lastYawPush.current > 90) {
         lastYawPush.current = now;
         setPlayerYaw(a.yaw);
+      }
+      if ((state.mode === "bomb" || state.mode === "pvp") && me.alive !== false && me.hp > 0 && now - lastPoseSend.current > 400) {
+        lastPoseSend.current = now;
+        live.current.send({
+          type: "pose",
+          yaw: Math.round(a.yaw * 10) / 10,
+          pitch: Math.round(a.pitch * 10) / 10,
+          x: playerPos.current.x,
+          y: playerPos.current.y,
+        });
       }
       if (now - lastZoneCheck.current > 120) {
         lastZoneCheck.current = now;
@@ -1133,6 +1178,8 @@ export default function ArenaCanvas(props: Props) {
         targetCount={fallbackCandidates.length}
         reticleZone={reticleZone}
         playerYaw={playerYaw}
+        spectateTarget={spectateTarget}
+        spectateCount={livingTeammates.length}
         insideSpot={insideSpot}
         nearestSpotDist={nearestSpotDist}
         lastHitSummary={lastHitSummary}
@@ -1141,6 +1188,7 @@ export default function ArenaCanvas(props: Props) {
         onSelectWeapon={selectWeapon}
         onSelectBomb={selectBomb}
         onCycleTarget={cycleTarget}
+        onCycleSpectate={cycleSpectate}
         onToggleNightVision={() => setNightVision(v => !v)}
         onOpenArmory={() => { setAds(false); stopAutoFire(); setArmoryOpen(true); }}
         onBombPlant={active =>
@@ -1214,7 +1262,7 @@ export default function ArenaCanvas(props: Props) {
           {Math.ceil(props.state.left)}
         </div>
       )}
-      {!props.me.hp && props.state.mode !== "bomb" && !settingsOpen && (
+      {!props.me.hp && !isTeamMode && !settingsOpen && (
         <div className="pointer-events-none absolute inset-x-0 top-1/3 text-center text-4xl font-black text-rose-400 [text-shadow:0_4px_24px_rgba(0,0,0,0.85)]">
           Down! Respawning…
         </div>
