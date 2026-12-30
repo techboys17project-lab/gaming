@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { loadSettings, saveSettings } from "../settings";
-import { AdsMode, Color, CrosshairColor, CrosshairStyle, HEX, HudSettings, Mode, State } from "../types";
+import { AdsMode, Color, CrosshairColor, CrosshairStyle, HEX, HudSettings, State } from "../types";
 
 interface Props {
   state: State | null;
@@ -12,14 +12,14 @@ interface Props {
   fullscreen: boolean;
   setName(n: string): void;
   setColor(c: Color): void;
-  join(c: string, autoCoop?: boolean): void;
+  join(c: string, autoMode?: "coop" | "bomb"): void;
   leave(): void;
   send(m: object): void;
   onOpenArmory(): void;
   onFullscreen(): void;
 }
 
-type MenuTab = "solo" | "multi" | "profile" | "settings";
+type MenuTab = "solo" | "multi" | "bomb" | "profile" | "settings";
 
 const COLOR_LABELS: Record<Color, string> = {
   cyan: "CYAN",
@@ -76,6 +76,10 @@ const GearIcon = () => (
   </svg>
 );
 
+const BombIcon = () => (
+  <img src="/assets/bomb.png" alt="" className="h-5 w-5 shrink-0 object-contain" aria-hidden="true" />
+);
+
 const TargetIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="h-6 w-6" aria-hidden="true">
     <circle cx="12" cy="12" r="7" />
@@ -88,7 +92,7 @@ export default function Lobby(p: Props) {
   const [tab, setTab] = useState<MenuTab>(p.room ? "multi" : "solo");
   const [panelOpen, setPanelOpen] = useState<boolean>(Boolean(p.room));
   const [code, setCode] = useState("");
-  const [mode, setMode] = useState<Mode>("coop");
+  const [bombCode, setBombCode] = useState("");
   const [copied, setCopied] = useState(false);
   const [settings, setSettings] = useState<HudSettings>(() => loadSettings());
 
@@ -110,6 +114,9 @@ export default function Lobby(p: Props) {
     setTab(next);
     if (next === "solo") {
       setPanelOpen(false);
+    } else if (next === "bomb" && p.room && host) {
+      // Switching straight from a standard lobby into Bomb Mode pre-match lobby.
+      p.send({ type: "start_match", mode: "bomb" });
     } else {
       setPanelOpen(true);
     }
@@ -117,19 +124,24 @@ export default function Lobby(p: Props) {
 
   const handlePlay = () => {
     if (p.room) {
-      if (host) p.send({ type: "start_match", mode });
-      else {
+      if (host) {
+        p.send({ type: "start_match", mode: tab === "bomb" ? "bomb" : "pvp" });
+      } else {
         setTab("multi");
         setPanelOpen(true);
       }
+      return;
+    }
+    if (tab === "bomb") {
+      p.join(makeCode(), "bomb");
       return;
     }
     if (tab === "multi") {
       setPanelOpen(true);
       return;
     }
-    // Single Player quick launch: create solo room and auto-start drone waves.
-    p.join(makeCode(), true);
+    // Single Player quick launch: create solo room and auto-start Robots & Zombies waves.
+    p.join(makeCode(), "coop");
   };
 
   const copyCode = async () => {
@@ -147,6 +159,7 @@ export default function Lobby(p: Props) {
   const menuItems: { id: MenuTab; label: string; icon: JSX.Element }[] = [
     { id: "solo", label: "SINGLE PLAYER", icon: <SoloIcon /> },
     { id: "multi", label: "MULTIPLAYER", icon: <MultiIcon /> },
+    { id: "bomb", label: "BOMB MODE", icon: <BombIcon /> },
     { id: "profile", label: "PROFILE", icon: <ProfileIcon /> },
     { id: "settings", label: "SETTINGS", icon: <GearIcon /> },
   ];
@@ -267,9 +280,11 @@ export default function Lobby(p: Props) {
                 <h2 className="text-xs font-black uppercase tracking-[0.2em] text-red-400">
                   {tab === "multi"
                     ? "Multiplayer With Friends"
-                    : tab === "profile"
-                      ? "Operator Profile"
-                      : "Game Settings"}
+                    : tab === "bomb"
+                      ? "Bomb Mode Lobby"
+                      : tab === "profile"
+                        ? "Operator Profile"
+                        : "Game Settings"}
                 </h2>
                 <button
                   onClick={() => setPanelOpen(false)}
@@ -280,16 +295,16 @@ export default function Lobby(p: Props) {
                 </button>
               </div>
 
-              {/* MULTIPLAYER PANEL */}
+              {/* MULTIPLAYER PANEL (strictly PvP) */}
               {tab === "multi" && (
                 <div className="space-y-3">
                   {!p.room ? (
                     <>
                       <button
-                        onClick={() => p.join(makeCode(), false)}
+                        onClick={() => p.join(makeCode())}
                         className="w-full rounded-lg bg-red-600 py-2.5 text-xs font-black uppercase tracking-[0.18em] text-white shadow-[0_0_18px_rgba(220,38,38,0.45)] transition hover:bg-red-500"
                       >
-                        Create Room
+                        Create PvP Room
                       </button>
 
                       <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-slate-400">
@@ -308,7 +323,7 @@ export default function Lobby(p: Props) {
                         />
                         <button
                           disabled={code.length !== 4}
-                          onClick={() => p.join(code, false)}
+                          onClick={() => p.join(code)}
                           className="rounded-lg bg-white px-5 text-xs font-black uppercase tracking-wider text-slate-950 transition hover:bg-slate-200 disabled:opacity-40"
                         >
                           Join
@@ -352,22 +367,6 @@ export default function Lobby(p: Props) {
                         )) ?? <div className="py-2 text-center text-xs text-slate-400">Connecting…</div>}
                       </div>
 
-                      {host && (
-                        <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-900/90 p-1">
-                          {(["coop", "pvp", "bomb"] as Mode[]).map(m => (
-                            <button
-                              key={m}
-                              onClick={() => setMode(m)}
-                              className={`rounded-md py-1.5 text-[10px] font-black uppercase tracking-wider transition ${
-                                mode === m ? "bg-red-600 text-white" : "text-slate-400 hover:text-white"
-                              }`}
-                            >
-                              {m === "coop" ? "Solo Waves" : m === "pvp" ? "PvP" : "Bomb"}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
                       <div className="flex gap-2">
                         <button
                           onClick={p.leave}
@@ -377,10 +376,57 @@ export default function Lobby(p: Props) {
                         </button>
                         <button
                           disabled={!host}
-                          onClick={() => p.send({ type: "start_match", mode })}
+                          onClick={() => p.send({ type: "start_match", mode: "pvp" })}
                           className="flex-1 rounded-lg bg-red-600 py-2 text-xs font-black uppercase tracking-[0.14em] text-white transition hover:bg-red-500 disabled:opacity-40"
                         >
-                          {host ? (mode === "bomb" ? "Open Bomb Lobby" : "Start Match") : "Waiting for Host"}
+                          {host ? "Start PvP Match" : "Waiting for Host"}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* BOMB MODE PANEL (strictly mode: "bomb" -> opens BombLobby) */}
+              {tab === "bomb" && (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-3 rounded-lg border border-amber-400/25 bg-slate-900/70 p-2.5">
+                    <img src="/assets/bomb.png" alt="Bomb" className="h-10 w-10 shrink-0 object-contain" />
+                    <div className="text-[11px] leading-snug text-slate-300">
+                      <div className="font-black uppercase tracking-wider text-amber-300">Attackers vs. Rescuers</div>
+                      <div>1-life rounds • 30–50m A/B/C radar • Random carrier</div>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => (p.room && host ? p.send({ type: "start_match", mode: "bomb" }) : p.join(makeCode(), "bomb"))}
+                    className="w-full rounded-lg bg-red-600 py-2.5 text-xs font-black uppercase tracking-[0.18em] text-white shadow-[0_0_18px_rgba(220,38,38,0.45)] transition hover:bg-red-500"
+                  >
+                    {p.room && host ? "Open Bomb Lobby" : "Create Bomb Lobby"}
+                  </button>
+
+                  {!p.room && (
+                    <>
+                      <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                        <span className="h-px flex-1 bg-white/10" />
+                        join bomb room
+                        <span className="h-px flex-1 bg-white/10" />
+                      </div>
+
+                      <div className="flex gap-2">
+                        <input
+                          value={bombCode}
+                          onChange={e => setBombCode(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))}
+                          maxLength={4}
+                          placeholder="CODE"
+                          className="min-w-0 flex-1 rounded-lg border border-white/15 bg-slate-900/90 px-3 py-2 text-center font-mono text-xl font-black tracking-[0.26em] text-amber-300 placeholder-slate-500 outline-none focus:border-red-500"
+                        />
+                        <button
+                          disabled={bombCode.length !== 4}
+                          onClick={() => p.join(bombCode)}
+                          className="rounded-lg bg-white px-5 text-xs font-black uppercase tracking-wider text-slate-950 transition hover:bg-slate-200 disabled:opacity-40"
+                        >
+                          Join
                         </button>
                       </div>
                     </>
@@ -545,16 +591,26 @@ export default function Lobby(p: Props) {
             <span>
               {p.room
                 ? host
-                  ? "START"
+                  ? tab === "bomb"
+                    ? "BOMB LOBBY"
+                    : "START"
                   : "WAITING"
-                : tab === "multi"
-                  ? "MULTIPLAYER"
-                  : "PLAY"}
+                : tab === "bomb"
+                  ? "BOMB MODE"
+                  : tab === "multi"
+                    ? "MULTIPLAYER"
+                    : "PLAY"}
             </span>
           </button>
 
           <div className="hidden text-right text-[10px] font-bold uppercase tracking-widest text-slate-300/70 sm:block">
-            {tab === "solo" ? "Solo Drone Waves" : p.room ? `In Room ${p.room}` : "Squad Ready"}
+            {tab === "solo"
+              ? "Robots & Zombies"
+              : tab === "bomb"
+                ? "Attackers vs Rescuers"
+                : p.room
+                  ? `In Room ${p.room}`
+                  : "Squad Ready"}
           </div>
         </footer>
       </div>

@@ -32,7 +32,7 @@ export default function App() {
   const youRef = useRef("");
   youRef.current = you;
   const net = useRef<Net | null>(null);
-  const autoStartMode = useRef<"coop" | null>(null);
+  const autoStartMode = useRef<"coop" | "bomb" | null>(null);
   const events = useRef({ hit: 0, damage: 0 });
   const offset = useRef(0);
   const aim = useRef<Aim>({ yaw: 0, pitch: 0, rawYaw: 0, rawPitch: 0, yaw0: 0, pitch0: 0, gyro: false });
@@ -178,10 +178,10 @@ export default function App() {
     const ok = await toggleFullscreenLandscape();
     setFullscreen(ok);
   };
-  const joinRoom = (c: string, autoCoop = false) => {
+  const joinRoom = (c: string, autoMode?: "coop" | "bomb") => {
     unlock();
     void enterFullscreenLandscape();
-    autoStartMode.current = autoCoop ? "coop" : null;
+    autoStartMode.current = autoMode ?? null;
     setRoom(c);
   };
   const leave = () => { autoStartMode.current = null; store.removeItem("room"); setRoom(""); };
