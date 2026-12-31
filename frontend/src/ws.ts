@@ -227,12 +227,18 @@ export class Net {
         this.onMsg({ ...msg, ...(bomb_state ? { bomb_state } : {}) });
         return;
       }
-      if (msg.type === "hit" && typeof msg.damage === "number") {
+      if ((msg.type === "hit" || msg.type === "hit_confirm" || msg.type === "damage_event") && typeof msg.damage === "number") {
         const eventId =
           typeof msg.event_id === "string" && msg.event_id
             ? msg.event_id
             : `${Date.now()}-${++this.hitSeq}`;
         if (!this.rememberHit(eventId)) return;
+        const hpAfter =
+          typeof msg.hp_after === "number"
+            ? msg.hp_after
+            : typeof msg.target_hp === "number"
+              ? msg.target_hp
+              : 0;
         const hit: HitEvent = {
           id: eventId,
           shooter_id: String(msg.shooter_id ?? ""),
@@ -243,10 +249,12 @@ export class Net {
           ...(typeof msg.distance_m === "number" ? { distance_m: msg.distance_m } : {}),
           ...(typeof msg.shot_seq === "number" ? { shot_seq: msg.shot_seq } : {}),
           damage: msg.damage,
-          target_hp: typeof msg.target_hp === "number" ? msg.target_hp : 0,
+          ...(typeof msg.hp_before === "number" ? { hp_before: msg.hp_before } : {}),
+          hp_after: hpAfter,
+          target_hp: hpAfter,
           ...(typeof msg.target_alive === "boolean" ? { target_alive: msg.target_alive } : {}),
         };
-        this.onMsg({ ...msg, ...hit });
+        this.onMsg({ ...msg, ...hit, type: "hit" });
         return;
       }
       this.onMsg(msg);

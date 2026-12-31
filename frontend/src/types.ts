@@ -73,6 +73,8 @@ export interface HitEvent {
   shot_seq?: number;
   points_delta?: number;
   damage: number;
+  hp_before?: number;
+  hp_after?: number;
   target_hp: number;
   target_alive?: boolean;
   scores?: Record<string, number>;

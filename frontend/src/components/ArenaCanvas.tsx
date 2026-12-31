@@ -401,9 +401,9 @@ export default function ArenaCanvas(props: Props) {
         x: sx + (Math.random() - 0.5) * 14,
         y: sy,
         text: `-${h.damage}`,
-        color: "#f43f5e",
+        color: "#FF3B30",
         born: now,
-        dur: 850,
+        dur: 700,
       });
     }
   }, [props.lastHit, props.me.id]);
@@ -900,14 +900,22 @@ export default function ArenaCanvas(props: Props) {
         g.shadowBlur = 0;
       }
 
-      // Hit marker
-      if (now - events.current.hit < 200) {
-        g.strokeStyle = "#f43f5e"; g.lineWidth = 3.5;
-        line(cx - 18, cy - 18, cx - 7, cy - 7); line(cx + 18, cy - 18, cx + 7, cy - 7);
-        line(cx - 18, cy + 18, cx - 7, cy + 7); line(cx + 18, cy + 18, cx + 7, cy + 7);
+      // Crisp red X hitmarker at crosshair for ~180ms on every confirmed hit
+      if (now - events.current.hit < 180) {
+        g.save();
+        g.strokeStyle = "#FF3B30";
+        g.lineWidth = 3.2;
+        g.lineCap = "round";
+        g.shadowColor = "rgba(0,0,0,0.75)";
+        g.shadowBlur = 4;
+        line(cx - 16, cy - 16, cx - 6, cy - 6);
+        line(cx + 16, cy - 16, cx + 6, cy - 6);
+        line(cx - 16, cy + 16, cx - 6, cy + 6);
+        line(cx + 16, cy + 16, cx + 6, cy + 6);
+        g.restore();
       }
 
-      // Floating raw signed score numbers (+5, +20, -30, -60) — unboxed, no pill/badge.
+      // Floating damage-only numbers (-15, -10, -50) drifting up ~40px and fading over ~0.7s above weapon/camera.
       for (let i = fx.current.floats.length - 1; i >= 0; i--) {
         const fn = fx.current.floats[i];
         const elapsed = now - fn.born;
@@ -916,17 +924,19 @@ export default function ArenaCanvas(props: Props) {
           continue;
         }
         const p = elapsed / fn.dur;
-        const yOff = p * 54;
-        const alpha = p < 0.7 ? 1 : 1 - (p - 0.7) / 0.3;
+        const yOff = p * 40;
+        const alpha = p < 0.6 ? 1 : 1 - (p - 0.6) / 0.4;
         g.save();
         g.globalAlpha = Math.max(0, alpha);
-        g.font = "900 28px system-ui, sans-serif";
+        g.font = "900 30px system-ui, sans-serif";
         g.textAlign = "center";
         g.textBaseline = "middle";
+        g.lineWidth = 4;
+        g.strokeStyle = "rgba(0,0,0,0.88)";
+        g.strokeText(fn.text, fn.x, fn.y - yOff);
         g.fillStyle = fn.color;
-        g.shadowColor = "rgba(0,0,0,0.8)";
-        g.shadowBlur = 6;
-        g.shadowOffsetY = 2;
+        g.shadowColor = "rgba(255,59,48,0.65)";
+        g.shadowBlur = 8;
         g.fillText(fn.text, fn.x, fn.y - yOff);
         g.restore();
       }
@@ -1068,9 +1078,9 @@ export default function ArenaCanvas(props: Props) {
             x: hitProj.x + (Math.random() - 0.5) * 14,
             y: hitZone === "head" ? hitProj.headY - hitProj.headR : hitProj.bodyY - 12,
             text: `-${dmg}`,
-            color: "#f43f5e",
+            color: "#FF3B30",
             born: now,
-            dur: 850,
+            dur: 700,
           });
           if (en.hp <= 0) {
             soloEnemiesRef.current = soloEnemiesRef.current.filter(e => e.id !== en.id);

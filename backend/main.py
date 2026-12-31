@@ -964,7 +964,9 @@ class Room:
         else:
             dmg = spec["head_damage"] if zone == "head" else spec["body_damage"]
         p.shot = 0
+        hp_before = t.hp
         s.damage(t, dmg, killer_id=p.pub)
+        hp_after = t.hp
         s.dirty = True
         hit_event = {
             "type": "hit",
@@ -977,7 +979,9 @@ class Room:
             "zone": zone,
             "distance_m": round(dist_m, 1),
             "damage": dmg,
-            "target_hp": t.hp,
+            "hp_before": hp_before,
+            "hp_after": hp_after,
+            "target_hp": hp_after,
             "target_alive": t.alive,
         }
         await asyncio.gather(*(s.send(pl, hit_event) for pl in s.online()))
