@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { PUDHERI_BOMB_MAP } from "../data/bombMaps";
 import {
   computeCalibrationFromPins,
@@ -32,34 +32,6 @@ export default function BombLobby({ state, you, fullscreen, send, onLeave, onFul
   }));
   const [activeCal, setActiveCal] = useState(() => getActiveMapConfig());
   const host = state.host === you;
-  const bs = state.bomb_state;
-  const isStaging = bs?.phase === "staging";
-  const isStagingFailed = bs?.phase === "staging_failed";
-  const stagingRemaining = Math.max(0, bs?.staging_remaining_s ?? 0);
-
-  // Stream live GPS pose_update while in BombLobby so players standing in their spawn turn green.
-  useEffect(() => {
-    if (!("geolocation" in navigator)) return;
-    const watchId = navigator.geolocation.watchPosition(
-      pos => {
-        const { latitude, longitude, accuracy, heading } = pos.coords;
-        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
-        send({
-          type: "pose_update",
-          lat: latitude,
-          lng: longitude,
-          accuracy_m: typeof accuracy === "number" && Number.isFinite(accuracy) ? Math.round(accuracy * 10) / 10 : null,
-          heading_deg: typeof heading === "number" && Number.isFinite(heading) ? Math.round(heading * 10) / 10 : 0,
-          ts: Date.now(),
-        });
-      },
-      () => {
-        /* GPS denied or unavailable */
-      },
-      { enableHighAccuracy: true, maximumAge: 1000, timeout: 8000 }
-    );
-    return () => navigator.geolocation.clearWatch(watchId);
-  }, [send]);
   const attackers = state.players.filter(p => (p.team ?? "attackers") === "attackers");
   const rescuers = state.players.filter(p => p.team === "rescuers");
   const slotsOpen = state.players.length < 16;
@@ -128,21 +100,7 @@ export default function BombLobby({ state, you, fullscreen, send, onLeave, onFul
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
-                  {(isStaging || isStagingFailed) && (
-                    pl.in_spawn || pl.is_bot ? (
-                      <span
-                        title="In spawn zone"
-                        className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-black text-emerald-300"
-                      >
-                        ✓
-                      </span>
-                    ) : (
-                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] font-black text-amber-300">
-                        {typeof pl.dist_to_spawn_m === "number" ? `${Math.ceil(pl.dist_to_spawn_m)}m` : "NO GPS"}
-                      </span>
-                    )
-                  )}
-                  {host && canMove && !isStaging && (
+                  {host && canMove && (
                     <button
                       onClick={() => send({ type: "switch_team", target_id: pl.id, team: other })}
                       title={`Move to ${other}`}
@@ -234,30 +192,6 @@ export default function BombLobby({ state, you, fullscreen, send, onLeave, onFul
           </button>
         </div>
       </header>
-
-      {/* Staging / Staging Failed banner */}
-      {isStaging && (
-        <div className="relative z-10 border-b border-amber-400/40 bg-amber-950/75 px-4 py-2 text-center backdrop-blur-md">
-          <div className="font-mono text-sm font-black uppercase tracking-[0.2em] text-amber-200 sm:text-base">
-            GET TO YOUR SPAWN — 00:{String(stagingRemaining).padStart(2, "0")}
-          </div>
-          <div className="mt-0.5 text-[10px] font-bold uppercase tracking-widest text-amber-100/80">
-            Attackers (red) &amp; Rescuers (cyan) must reach their 10m spawn zone to go live
-          </div>
-        </div>
-      )}
-      {isStagingFailed && (
-        <div className="relative z-10 border-b border-rose-500/60 bg-rose-950/85 px-4 py-2 text-center backdrop-blur-md">
-          <div className="text-sm font-black uppercase tracking-[0.18em] text-rose-100 sm:text-base">
-            MATCH CANCELLED — NOT IN SPAWN
-          </div>
-          {bs?.spawn_missing && bs.spawn_missing.length > 0 && (
-            <div className="mt-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-200/90">
-              Missing: {bs.spawn_missing.join(", ")}
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Two-team columns */}
       <div className="safe relative z-10 grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto px-4 py-3 landscape:grid-cols-2 sm:grid-cols-2">
@@ -375,30 +309,13 @@ export default function BombLobby({ state, you, fullscreen, send, onLeave, onFul
           {state.players.length} / 16 Players • 5:00 Plant • 8s Defuse
         </div>
 
-        <div className="flex items-center gap-2">
-          {host && (isStaging || isStagingFailed) && (
-            <button
-              onClick={() => send({ type: "start_bomb_match", force_start_override: true })}
-              title="Indoor/remote testing override"
-              className="btn rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2.5 text-[10px] font-black uppercase tracking-wider text-amber-200 hover:bg-amber-500/25"
-            >
-              Force Start
-            </button>
-          )}
-          <button
-            disabled={!host}
-            onClick={() => send({ type: "start_bomb_match" })}
-            className="btn rounded-xl bg-gradient-to-r from-red-600 to-rose-500 px-8 py-2.5 text-sm font-black uppercase tracking-[0.16em] text-white shadow-[0_0_24px_rgba(220,38,38,0.45)] hover:brightness-110 disabled:opacity-40"
-          >
-            {!host
-              ? "Waiting for Host"
-              : isStagingFailed
-                ? "RETRY 60s"
-                : isStaging
-                  ? `STAGING ${stagingRemaining}s`
-                  : "Start Match"}
-          </button>
-        </div>
+        <button
+          disabled={!host}
+          onClick={() => send({ type: "start_bomb_match" })}
+          className="btn rounded-xl bg-gradient-to-r from-red-600 to-rose-500 px-8 py-2.5 text-sm font-black uppercase tracking-[0.16em] text-white shadow-[0_0_24px_rgba(220,38,38,0.45)] hover:brightness-110 disabled:opacity-40"
+        >
+          {host ? "Start Match" : "Waiting for Host"}
+        </button>
       </footer>
     </div>
   );

@@ -26,7 +26,7 @@ function parseBombState(raw: any): BombState | undefined {
       ? { lat: raw.anchor.lat, lng: raw.anchor.lng }
       : undefined;
   const phase =
-    raw.phase === "staging" ||
+    raw.phase === "trial_staging" ||
     raw.phase === "staging_failed" ||
     raw.phase === "buy" ||
     raw.phase === "live" ||
@@ -38,6 +38,7 @@ function parseBombState(raw: any): BombState | undefined {
     raw.last_winner === "attackers" || raw.last_winner === "rescuers" ? raw.last_winner : null;
   return {
     started: Boolean(raw.started),
+    combat_active: typeof raw.combat_active === "boolean" ? raw.combat_active : true,
     ...(typeof raw.map_id === "string" && raw.map_id ? { map_id: raw.map_id } : {}),
     round_number: Number(raw.round_number) || 0,
     phase,
@@ -202,6 +203,7 @@ export class Net {
                   ? pl.dist_to_spawn_m
                   : null,
               in_spawn: Boolean(pl?.in_spawn ?? pl?.is_bot),
+              ready: Boolean(pl?.ready ?? pl?.is_bot),
               ph: typeof pl?.ph === "number" ? pl.ph : 0,
             }))
           : [];

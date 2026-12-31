@@ -987,6 +987,7 @@ export default function ArenaCanvas(props: Props) {
 
   const reload = () => {
     const { me, send, state } = live.current;
+    if (state.mode === "bomb" && state.bomb_state?.combat_active === false) return;
     if (state.state !== "PLAYING" || me.reloading || fx.current.ammo >= 12) return;
     sfx.reload(weaponRef.current); send({ type: "reload", weapon: weaponRef.current });
   };
@@ -1004,6 +1005,7 @@ export default function ArenaCanvas(props: Props) {
     const wep = weaponRef.current;
     const stats = WEAPON_STATS[wep];
     if (modalRef.current || waveBreakRef.current || bombEquippedRef.current || state.state !== "PLAYING" || !me.hp || me.alive === false || me.reloading) return;
+    if (state.mode === "bomb" && state.bomb_state?.combat_active === false) return;
     if (now - fx.current.shot < fx.current.shotCooldown) return;
     if (fx.current.ammo <= 0) { sfx.stopRifleLoop(); sfx.empty(); return reload(); }
     fx.current.ammo--;
@@ -1400,6 +1402,9 @@ export default function ArenaCanvas(props: Props) {
         onOpenArmory={() => { setAds(false); stopAutoFire(); setArmoryOpen(true); }}
         onBombPlant={active => handleBombPlant(active)}
         onBombDefuse={active => props.send({ type: "bomb_defuse", active })}
+        onPlayerReady={ready => props.send({ type: "player_ready", ready })}
+        onStartRealMatch={(force = false) => props.send({ type: "start_bomb_match", ...(force ? { force_start_override: true } : {}) })}
+        onRetryStaging={() => props.send({ type: "retry_staging" })}
         onFireDown={handleFireDown}
         onFireUp={stopAutoFire}
         onAdsDown={handleAdsDown}

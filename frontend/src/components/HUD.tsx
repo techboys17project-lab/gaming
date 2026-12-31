@@ -37,6 +37,9 @@ interface Props {
   onOpenArmory(): void;
   onBombPlant(active: boolean, x?: number, y?: number): void;
   onBombDefuse(active: boolean): void;
+  onPlayerReady?(ready: boolean): void;
+  onStartRealMatch?(force?: boolean): void;
+  onRetryStaging?(): void;
   onFireDown(): void;
   onFireUp(): void;
   onAdsDown(): void;
@@ -119,9 +122,21 @@ export default function HUD(p: Props) {
   const isTeamMode = state.mode === "bomb" || state.mode === "arena" || state.mode === "pvp";
   const bs = state.bomb_state;
   const isAlive = me.alive !== false && me.hp > 0;
-  const spectating = isTeamMode && !isAlive;
-  const radarYaw = spectating && p.spectateTarget ? (p.spectateTarget.yaw ?? 0) : p.playerYaw;
   const myTeam = me.team ?? "attackers";
+  const isTrialStaging = isBomb && bs?.phase === "trial_staging";
+  const isStagingFailed = isBomb && bs?.phase === "staging_failed";
+  const combatLocked = isBomb && bs?.combat_active === false;
+  const isHost = state.host === me.id;
+  const spectating = isTeamMode && !isAlive && !combatLocked;
+  const hideCombatControls = spectating || combatLocked;
+  const stagingRemaining = Math.max(0, bs?.staging_remaining_s ?? 0);
+  const mySpawn =
+    myTeam === "attackers" ? bs?.attacker_spawn : bs?.rescuer_spawn;
+  const mySpawnBearing =
+    mySpawn && typeof me.pos_x === "number" && typeof me.pos_y === "number"
+      ? Math.round((Math.atan2(mySpawn.x - me.pos_x, -(mySpawn.y - me.pos_y)) * 180) / Math.PI + 360) % 360
+      : null;
+  const radarYaw = spectating && p.spectateTarget ? (p.spectateTarget.yaw ?? 0) : p.playerYaw;
   const serverNow = Date.now() / 1000;
   const bombLeft = bs && bs.bomb_status === "planted" ? Math.max(0, bs.bomb_expires_at - serverNow) : 0;
   const phaseLeft = bs ? Math.max(0, bs.phase_ends_at - serverNow) : 0;
@@ -242,6 +257,102 @@ export default function HUD(p: Props) {
           >
             Done
           </button>
+        </div>
+      )}
+
+      {/* Bomb Mode: In-game Trial/Staging Guide (combat_active === false) */}
+      {!editing && (isTrialStaging || isStagingFailed) && bs && (
+        <div className="pointer-events-auto fixed left-1/2 top-16 z-30 flex w-[min(92vw,390px)] -translate-x-1/2 flex-col items-center gap-2 rounded-2xl border border-amber-400/50 bg-slate-950/85 px-4 py-3 text-center shadow-2xl backdrop-blur-md">
+          {isTrialStaging ? (
+            <>
+              <div className="font-mono text-xs font-black uppercase tracking-[0.18em] text-amber-200 sm:text-sm">
+                TRIAL GUIDE — MOVE TO ZONE — 00:{String(stagingRemaining).padStart(2, "0")}
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold">
+                <span className={me.in_spawn ? "text-emerald-300" : "text-amber-300"}>
+                  {me.in_spawn
+                    ? `✓ INSIDE ${myTeam === "attackers" ? "ATTACKER" : "RESCUER"} SPAWN`
+                    : typeof me.dist_to_spawn_m === "number"
+                      ? `Move ${Math.ceil(me.dist_to_spawn_m)}m${mySpawnBearing !== null ? ` • ${mySpawnBearing}°` : ""} to spawn`
+                      : "Waiting for GPS lock…"}
+                </span>
+              </div>
+              <div className="flex w-full flex-wrap items-center justify-center gap-2">
+                <button
+                  disabled={!me.in_spawn}
+                  onPointerDown={e => {
+                    e.stopPropagation();
+                    if (!me.in_spawn) return;
+                    p.onPlayerReady?.(!me.ready);
+                  }}
+                  className={`rounded-xl px-4 py-1.5 text-[11px] font-black uppercase tracking-wider transition disabled:opacity-40 ${
+                    me.ready
+                      ? "border border-emerald-400 bg-emerald-500/25 text-emerald-200"
+                      : "bg-amber-400 text-slate-950 hover:bg-amber-300"
+                  }`}
+                >
+                  {me.ready ? "✓ READY AT ZONE" : "READY AT ZONE"}
+                </button>
+                {isHost && (
+                  <>
+                    <button
+                      disabled={!bs.spawn_ready_all}
+                      onPointerDown={e => {
+                        e.stopPropagation();
+                        p.onStartRealMatch?.(false);
+                      }}
+                      className="rounded-xl bg-red-600 px-3.5 py-1.5 text-[11px] font-black uppercase tracking-wider text-white disabled:opacity-40"
+                    >
+                      START REAL MATCH
+                    </button>
+                    <button
+                      onPointerDown={e => {
+                        e.stopPropagation();
+                        p.onStartRealMatch?.(true);
+                      }}
+                      title="Indoor/remote testing override"
+                      className="rounded-xl border border-white/25 bg-white/10 px-2.5 py-1.5 text-[10px] font-black uppercase tracking-wider text-slate-200"
+                    >
+                      FORCE
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-xs font-black uppercase tracking-[0.16em] text-rose-200 sm:text-sm">
+                TRIAL EXPIRED — PLAYERS NOT IN ZONE
+              </div>
+              {bs.spawn_missing && bs.spawn_missing.length > 0 && (
+                <div className="text-[10px] font-bold uppercase tracking-wider text-rose-300/90">
+                  Missing: {bs.spawn_missing.join(", ")}
+                </div>
+              )}
+              {isHost && (
+                <div className="flex items-center gap-2">
+                  <button
+                    onPointerDown={e => {
+                      e.stopPropagation();
+                      p.onRetryStaging?.();
+                    }}
+                    className="rounded-xl bg-amber-400 px-4 py-1.5 text-[11px] font-black uppercase tracking-wider text-slate-950"
+                  >
+                    RETRY 60s TRIAL
+                  </button>
+                  <button
+                    onPointerDown={e => {
+                      e.stopPropagation();
+                      p.onStartRealMatch?.(true);
+                    }}
+                    className="rounded-xl border border-white/25 bg-white/10 px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-slate-200"
+                  >
+                    FORCE
+                  </button>
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
 
@@ -440,7 +551,7 @@ export default function HUD(p: Props) {
       )}
 
       {/* Right-thumb FIRE button — replaced by circular PLANT hold button with 3s progress ring while BOMB is equipped */}
-      {!spectating && (holdingBomb ? (
+      {!hideCombatControls && (holdingBomb ? (
         <button
           style={posStyle("fire")}
           disabled={!editing && !canPlant}
@@ -528,7 +639,7 @@ export default function HUD(p: Props) {
       ))}
 
       {/* Optional Left-side FIRE button (PUBG dual-trigger style — hidden while spectating or holding bomb) */}
-      {!spectating && !holdingBomb && (settings.leftFire || editing) && (
+      {!hideCombatControls && !holdingBomb && (settings.leftFire || editing) && (
         <button
           style={{ ...posStyle("fireLeft"), opacity: settings.leftFire ? 1 : 0.4 }}
           disabled={!editing && !me.hp}
@@ -567,7 +678,7 @@ export default function HUD(p: Props) {
       )}
 
       {/* AIM / ADS Scope button (hidden while spectating or holding bomb) */}
-      {!spectating && !holdingBomb && (
+      {!hideCombatControls && !holdingBomb && (
       <button
         style={posStyle("ads")}
         disabled={!editing && !isAlive}
@@ -603,7 +714,7 @@ export default function HUD(p: Props) {
       )}
 
       {/* RELOAD button (hidden while spectating or holding bomb) */}
-      {!spectating && !holdingBomb && (
+      {!hideCombatControls && !holdingBomb && (
       <button
         style={posStyle("reload")}
         disabled={!editing && !isAlive}
@@ -644,8 +755,8 @@ export default function HUD(p: Props) {
       </button>
       )}
 
-      {/* Bottom-center Weapon Switch + Ammo pip bar (hidden while spectating; ammo readout hidden while BOMB is equipped) */}
-      {!spectating && (
+      {/* Bottom-center Weapon Switch + Ammo pip bar (hidden while spectating or trial staging; ammo readout hidden while BOMB is equipped) */}
+      {!hideCombatControls && (
       <div className="safe pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-1.5">
         {!holdingBomb && (
         <div className="tac-pill flex flex-col items-center gap-1 px-3.5 py-1.5">

@@ -234,6 +234,7 @@ class Player:
         s.reset()
     def reset(s):
         s.hp, s.ammo, s.score, s.alive = MAX_HP, MAX_AMMO, 0, True
+        s.ready = bool(getattr(s, "is_bot", False))
         s.killer_id = None
         s.last_fire = s.last_cooldown = s.reload_at = s.respawn_at = s.shield = s.shot = 0.0
         s.shot_weapon = "pistol"
@@ -250,6 +251,7 @@ class Room:
 
     def reset_bomb(s):
         s.started = False
+        s.combat_active = False
         s.round_number = 0
         s.phase = "lobby"
         s.phase_ends_at = 0.0
@@ -289,7 +291,7 @@ class Room:
         s.round_wins.setdefault("rescuers", 0)
         if getattr(s, "bomb_status", None) not in ("unplanted", "planted", "defused", "exploded"):
             s.bomb_status = "unplanted"
-        if getattr(s, "phase", None) not in ("lobby", "staging", "staging_failed", "buy", "live", "round_over"):
+        if getattr(s, "phase", None) not in ("lobby", "trial_staging", "staging_failed", "buy", "live", "round_over"):
             s.phase = "lobby"
         s.round_number = int(getattr(s, "round_number", 0) or 0)
         s.carrier_id = getattr(s, "carrier_id", None) or None
@@ -330,8 +332,9 @@ class Room:
             return False, []
         missing = []
         for pl in active:
-            _dist, ok = s._player_spawn_metrics(pl)
-            if not ok:
+            _dist, in_sp = s._player_spawn_metrics(pl)
+            is_ready = True if pl.is_bot else bool(getattr(pl, "ready", False))
+            if not (in_sp and is_ready):
                 missing.append(pl.name)
         return len(missing) == 0, missing
 
@@ -341,9 +344,10 @@ class Room:
         spawns = pudheri_spawns(s.anchor)
         ready_all, missing = s._spawn_ready_summary()
         staging_ends = float(getattr(s, "staging_ends_at", 0.0) or 0.0)
-        staging_rem = max(0, math.ceil(staging_ends - now)) if s.phase == "staging" and staging_ends > 0 else 0
+        staging_rem = max(0, math.ceil(staging_ends - now)) if s.phase == "trial_staging" and staging_ends > 0 else 0
         return {
             "started": bool(getattr(s, "started", False)),
+            "combat_active": bool(getattr(s, "combat_active", False)),
             "map_id": getattr(s, "map_id", PUDHERI_MAP_ID),
             "round_number": s.round_number,
             "phase": s.phase,
@@ -394,6 +398,7 @@ class Room:
                 "in_play_zone": in_play,
                 "dist_to_spawn_m": spawn_dist_m,
                 "in_spawn": in_spawn,
+                "ready": True if p.is_bot else bool(getattr(p, "ready", False)),
                 "ph": p.ph,
             })
         snap = {"type": "state", "code": s.code, "state": s.state, "mode": s.mode, "now": now,
@@ -510,16 +515,18 @@ class Room:
             p.pitch = round(random.uniform(-4, 6), 1)
         s.reset_bomb()
         now = time.time()
+        s.started = True
         if force_start_override:
-            s.started = True
+            s.combat_active = True
             s.phase = "buy"
             s.state, s.ends, s.wave, s.drones = "COUNTDOWN", now + 3, 0, []
         else:
-            s.started = False
-            s.phase = "staging"
+            s.combat_active = False
+            s.phase = "trial_staging"
             s.staging_ends_at = now + STAGING_SECONDS
             s.staging_last_tick = now
-            s.state, s.ends, s.wave, s.drones = "LOBBY", 0.0, 0, []
+            s.spots = pudheri_sites(s.anchor)
+            s.state, s.ends, s.wave, s.drones = "PLAYING", 0.0, 0, []
         s.dirty = True
 
     async def _upgrade_spots_from_overpass(s, anchor: dict, round_num: int):
@@ -547,6 +554,7 @@ class Room:
     async def start_bomb_round(s, now):
         s._ensure_bomb_defaults()
         s.round_number += 1
+        s.combat_active = True
         s.phase = "buy"
         s.phase_ends_at = now + BUY_SECONDS
         s.bomb_status = "unplanted"
@@ -620,28 +628,6 @@ class Room:
         now = time.time()
         dt = max(0.0, min(0.5, now - s.last_tick))
         s.last_tick = now
-        if s.mode == "bomb" and s.state == "LOBBY" and s.phase == "staging":
-            ready_all, missing = s._spawn_ready_summary()
-            if ready_all:
-                s.started = True
-                s.phase = "buy"
-                s.staging_ends_at = 0.0
-                s.state, s.ends, s.wave, s.drones, s.dirty = "COUNTDOWN", now + 3, 0, [], True
-            elif now >= float(getattr(s, "staging_ends_at", 0.0) or 0.0):
-                s.started = False
-                s.phase = "staging_failed"
-                s.spawn_missing = missing
-                s.staging_ends_at = 0.0
-                s.dirty = True
-                err_msg = {
-                    "type": "spawn_error",
-                    "message": f"Not in spawn: {', '.join(missing)}" if missing else "Players not in spawn",
-                    "missing": missing,
-                }
-                await asyncio.gather(*(s.send(pl, err_msg) for pl in s.online()))
-            elif now - float(getattr(s, "staging_last_tick", 0.0) or 0.0) >= 1.0:
-                s.staging_last_tick = now
-                s.dirty = True
         if s.state == "COUNTDOWN" and now >= s.ends:
             s.state, s.ends, s.dirty = "PLAYING", now + s.duration, True
             if s.mode == "coop": s.spawn_wave()
@@ -667,7 +653,36 @@ class Room:
                                 await s.send(t, {"type": "damaged"})
                     if not s.drones: s.spawn_wave(); s.dirty = True
                 elif s.mode == "bomb":
-                    if s.phase == "buy" and now >= s.phase_ends_at:
+                    if s.phase == "trial_staging":
+                        ready_all, missing = s._spawn_ready_summary()
+                        if now >= float(getattr(s, "staging_ends_at", 0.0) or 0.0):
+                            if ready_all:
+                                s.combat_active = True
+                                s.phase = "live"
+                                s.round_number = max(1, s.round_number)
+                                s.phase_ends_at = now + LIVE_SECONDS
+                                s.staging_ends_at = 0.0
+                                s.dirty = True
+                                await s.start_bomb_round(now)
+                                s.phase = "live"
+                                s.phase_ends_at = now + LIVE_SECONDS
+                            else:
+                                s.combat_active = False
+                                s.phase = "staging_failed"
+                                s.spawn_missing = missing
+                                s.staging_ends_at = 0.0
+                                s.dirty = True
+                                err_msg = {
+                                    "type": "spawn_error",
+                                    "message": f"Not ready / out of zone: {', '.join(missing)}" if missing else "Players not in zone",
+                                    "missing": missing,
+                                }
+                                await asyncio.gather(*(s.send(pl, err_msg) for pl in s.online()))
+                        elif now - float(getattr(s, "staging_last_tick", 0.0) or 0.0) >= 1.0:
+                            s.staging_last_tick = now
+                            s.dirty = True
+                    elif s.phase == "buy" and now >= s.phase_ends_at:
+                        s.combat_active = True
                         s.phase = "live"
                         s.phase_ends_at = now + LIVE_SECONDS
                         s.dirty = True
@@ -813,18 +828,57 @@ class Room:
         s.start_arena_match(m.get("duration", s.duration))
 
     async def _handle_start_bomb_match(s, pid, _p, m):
-        if pid != s.host or s.state != "LOBBY" or s.mode != "bomb":
+        if pid != s.host or s.mode != "bomb":
             return
-        if s.started and s.phase not in ("lobby", "staging_failed"):
+        force = bool(m.get("force_start_override"))
+        if s.state == "LOBBY" and not s.started:
+            anc = m.get("anchor")
+            if isinstance(anc, dict):
+                lat, lng = anc.get("lat"), anc.get("lng")
+                if (isinstance(lat, (int, float)) and isinstance(lng, (int, float))
+                        and math.isfinite(lat) and math.isfinite(lng)
+                        and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+                    s.anchor = {"lat": round(float(lat), 7), "lng": round(float(lng), 7)}
+            s.start_bomb_match(m.get("duration", s.duration), force_start_override=force)
+        elif s.state == "PLAYING" and s.phase in ("trial_staging", "staging_failed"):
+            ready_all, missing = s._spawn_ready_summary()
+            if ready_all or force:
+                now = time.time()
+                await s.start_bomb_round(now)
+                s.combat_active = True
+                s.phase = "live"
+                s.phase_ends_at = now + LIVE_SECONDS
+                s.staging_ends_at = 0.0
+                s.dirty = True
+            else:
+                await s.send(_p, {"type": "spawn_error", "message": f"Waiting for: {', '.join(missing)}", "missing": missing})
+
+    async def _handle_player_ready(s, p, m):
+        if s.mode != "bomb" or s.phase != "trial_staging":
             return
-        anc = m.get("anchor")
-        if isinstance(anc, dict):
-            lat, lng = anc.get("lat"), anc.get("lng")
-            if (isinstance(lat, (int, float)) and isinstance(lng, (int, float))
-                    and math.isfinite(lat) and math.isfinite(lng)
-                    and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
-                s.anchor = {"lat": round(float(lat), 7), "lng": round(float(lng), 7)}
-        s.start_bomb_match(m.get("duration", s.duration), force_start_override=bool(m.get("force_start_override")))
+        want = bool(m.get("ready", True))
+        if want:
+            _dist, in_sp = s._player_spawn_metrics(p)
+            if not in_sp:
+                await s.send(p, {"type": "spawn_error", "message": "Move inside your 10m spawn zone first"})
+                return
+        p.ready = want
+        s.dirty = True
+        await s.send_bomb_state()
+
+    async def _handle_retry_staging(s, pid):
+        if pid != s.host or s.mode != "bomb" or s.phase not in ("trial_staging", "staging_failed"):
+            return
+        now = time.time()
+        s.combat_active = False
+        s.phase = "trial_staging"
+        s.staging_ends_at = now + STAGING_SECONDS
+        s.staging_last_tick = now
+        s.spawn_missing = []
+        for pl in s.players.values():
+            pl.ready = bool(pl.is_bot)
+        s.dirty = True
+        await s.send_bomb_state()
 
     async def _handle_bomb_plant(s, pid, p, m, active: bool, now: float):
         if s.mode != "bomb":
@@ -1019,6 +1073,10 @@ class Room:
                     await s.send_bomb_state()
         elif a == "start_bomb_match":
             await s._handle_start_bomb_match(pid, p, m)
+        elif a == "player_ready":
+            await s._handle_player_ready(p, m)
+        elif a == "retry_staging":
+            await s._handle_retry_staging(pid)
         elif a == "start_arena_match":
             await s._handle_start_arena_match(pid, p, m)
         elif a == "bomb_plant_start":
@@ -1060,6 +1118,8 @@ class Room:
                 s.dirty = True
             p.pose_updated_at = now
         elif a == "fire" and alive:
+            if s.mode == "bomb" and not getattr(s, "combat_active", True):
+                return
             weapon = m.get("weapon") if m.get("weapon") in WEAPONS else "pistol"
             cd = WEAPONS[weapon]["cooldown"]
             if p.ammo > 0 and not p.reload_at and now - p.last_fire >= p.last_cooldown:
@@ -1075,6 +1135,8 @@ class Room:
                 await s.send(p, {"type": "fire_blocked", "weapon": weapon,
                     "retry_ms": max(0, int((p.last_cooldown - (now - p.last_fire)) * 1000))})
         elif a == "reload" and alive and p.ammo < MAX_AMMO and not p.reload_at:
+            if s.mode == "bomb" and not getattr(s, "combat_active", True):
+                return
             weapon = m.get("weapon") if m.get("weapon") in WEAPONS else p.shot_weapon
             p.reload_at, s.dirty = now + WEAPONS[weapon]["reload"], True
         elif a == "drone_kill" and alive and s.mode == "coop" and now - p.shot < 0.5:
