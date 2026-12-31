@@ -16,11 +16,12 @@ export interface WeaponSpec {
   headDamage: number;
   // Drop custom PNG / MP3 assets here later without changing UI or combat logic.
   imageUrl: string | null;
+  adsImageUrl?: string | null;
   fireSoundUrl: string | null;
   reloadSoundUrl: string | null;
 }
 
-export const WEAPON_ORDER: Weapon[] = ["pistol", "sniper", "burst", "plasma"];
+export const WEAPON_ORDER: Weapon[] = ["pistol", "rifle", "sniper", "burst", "plasma"];
 
 export const WEAPON_STATS: Record<Weapon, WeaponSpec> = {
   pistol: {
@@ -40,6 +41,25 @@ export const WEAPON_STATS: Record<Weapon, WeaponSpec> = {
     imageUrl: "/weapons/pistol.png",
     fireSoundUrl: "/sfx/pistol-shot.mp3",
     reloadSoundUrl: "/sfx/pistol-reload.mp3",
+  },
+  rifle: {
+    id: "rifle",
+    label: "RIFLE",
+    description: "Tactical carbine with ACOG zoom",
+    price: 180,
+    cooldown: 160,
+    reloadMs: 2200,
+    adsZoom: 2.2,
+    shake: 8.5,
+    flashSize: 66,
+    bodyScore: 10,
+    headScore: -35,
+    bodyDamage: 24,
+    headDamage: 48,
+    imageUrl: "/weapons/rifle-normal.jpg",
+    adsImageUrl: "/weapons/rifle-scope.jpg",
+    fireSoundUrl: "/sfx/rifle-fire.mp3",
+    reloadSoundUrl: "/sfx/rifle-reload.mp3",
   },
   sniper: {
     id: "sniper",
@@ -104,14 +124,76 @@ export interface GunAnchor {
   sy: number; // shell ejection port Y
 }
 
-// Preload sprite images for weapons that define imageUrl.
+// Preload sprite images for weapons that define imageUrl / adsImageUrl.
 const imgCache: Partial<Record<Weapon, HTMLImageElement>> = {};
+const adsImgCache: Partial<Record<Weapon, HTMLImageElement>> = {};
 for (const id of WEAPON_ORDER) {
   const url = WEAPON_STATS[id].imageUrl;
   if (url) {
     const img = new Image();
     img.src = url;
     imgCache[id] = img;
+  }
+  const adsUrl = WEAPON_STATS[id].adsImageUrl;
+  if (adsUrl) {
+    const img = new Image();
+    img.src = adsUrl;
+    adsImgCache[id] = img;
+  }
+}
+
+function drawCoverImage(
+  g: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  w: number,
+  h: number,
+  ox = 0,
+  oy = 0,
+  scale = 1
+) {
+  const iw = img.naturalWidth;
+  const ih = img.naturalHeight;
+  if (!iw || !ih) return;
+  const base = Math.max(w / iw, h / ih) * scale;
+  const dw = iw * base;
+  const dh = ih * base;
+  g.drawImage(img, (w - dw) / 2 + ox, (h - dh) / 2 + oy, dw, dh);
+}
+
+// Draws the Rifle normal viewmodel image with recoil kick and sway.
+export function drawRifle(
+  g: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  kick: number,
+  swayX = 0,
+  swayY = 0
+): GunAnchor {
+  const img = imgCache.rifle;
+  if (img && img.complete && img.naturalWidth > 0) {
+    g.save();
+    g.globalAlpha = 0.94;
+    drawCoverImage(g, img, w, h, swayX * 0.45, swayY * 0.45 + kick * 10, 1.04 + kick * 0.025);
+    g.restore();
+    return { mx: w * 0.31 + swayX * 0.4, my: h * 0.37 + swayY * 0.4, sx: w * 0.56, sy: h * 0.57 };
+  }
+  return drawFallbackWeapon(g, w, h, "burst", kick, 0, swayX, swayY);
+}
+
+// Draws the Rifle zoom/ADS ACOG scope image.
+export function drawRifleScope(
+  g: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  adsAmt: number,
+  kick = 0
+) {
+  const img = adsImgCache.rifle;
+  if (img && img.complete && img.naturalWidth > 0) {
+    g.save();
+    g.globalAlpha = Math.max(0, Math.min(1, adsAmt));
+    drawCoverImage(g, img, w, h, 0, kick * 8, 1.02 + kick * 0.02);
+    g.restore();
   }
 }
 

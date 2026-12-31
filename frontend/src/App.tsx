@@ -7,6 +7,7 @@ import { State, Color, Weapon } from "./types";
 import { WEAPON_STATS } from "./weapons";
 import Lobby from "./components/Lobby";
 import BombLobby from "./components/BombLobby";
+import ArenaLobby from "./components/ArenaLobby";
 import SplashScreen from "./components/SplashScreen";
 import ArmoryModal from "./components/ArmoryModal";
 import ArenaCanvas, { Aim } from "./components/ArenaCanvas";
@@ -33,7 +34,7 @@ export default function App() {
   const youRef = useRef("");
   youRef.current = you;
   const net = useRef<Net | null>(null);
-  const autoStartMode = useRef<"coop" | "bomb" | null>(null);
+  const autoStartMode = useRef<"coop" | "arena" | "bomb" | null>(null);
   const events = useRef({ hit: 0, damage: 0 });
   const offset = useRef(0);
   const aim = useRef<Aim>({ yaw: 0, pitch: 0, rawYaw: 0, rawPitch: 0, yaw0: 0, pitch0: 0, gyro: false });
@@ -123,6 +124,10 @@ export default function App() {
         setStatus(m.message);
         window.setTimeout(() => setStatus(prev => (prev === m.message ? "" : prev)), 1800);
       }
+      else if (m.type === "room_error" && typeof m.message === "string") {
+        setStatus(m.message);
+        window.setTimeout(() => setStatus(prev => (prev === m.message ? "" : prev)), 1800);
+      }
     }, setStatus);
     net.current = n;
     return () => { n.close(); setState(null); setLastHit(null); setStatus(""); };
@@ -193,7 +198,7 @@ export default function App() {
     const ok = await toggleFullscreenLandscape();
     setFullscreen(ok);
   };
-  const joinRoom = (c: string, autoMode?: "coop" | "bomb") => {
+  const joinRoom = (c: string, autoMode?: "coop" | "arena" | "bomb") => {
     unlock();
     void enterFullscreenLandscape();
     autoStartMode.current = autoMode ?? null;
@@ -204,6 +209,7 @@ export default function App() {
   const me = state?.players.find(p => p.id === you);
   const playing = state && me && (state.state === "COUNTDOWN" || state.state === "PLAYING");
   const inBombLobby = Boolean(state && me && state.state === "LOBBY" && state.mode === "bomb" && !state.bomb_state?.started);
+  const inArenaLobby = Boolean(state && me && state.state === "LOBBY" && (state.mode === "arena" || state.mode === "pvp") && !state.arena_started);
 
   const buyWeapon = (w: Weapon) => {
     const spec = WEAPON_STATS[w];
@@ -238,6 +244,7 @@ export default function App() {
       {!entered && <SplashScreen onEnter={enterGame} />}
       {playing ? <ArenaCanvas state={state} me={me} armory={armory} send={send} aim={aim} events={events} offset={offset} lastHit={lastHit} onBuyWeapon={buyWeapon} onEquipWeapon={equipWeapon} onEarnCoins={earnCoins} onGyro={() => void gyro(true)} gyroOn={gyroOn} onLeave={leave} />
         : inBombLobby && state ? <BombLobby state={state} you={you} fullscreen={fullscreen} send={send} onLeave={leave} onFullscreen={goFullscreen} />
+        : inArenaLobby && state ? <ArenaLobby state={state} you={you} fullscreen={fullscreen} send={send} onLeave={leave} onFullscreen={goFullscreen} />
         : state?.state === "RESULTS" ? <Results state={state} you={you} send={send} onLeave={leave} />
         : <Lobby state={state} you={you} room={room} name={name} setName={setName} color={color} coins={armory.coins} fullscreen={fullscreen}
             setColor={c => { setColor(c); send({ type: "join", color: c }); }} join={joinRoom} leave={leave} send={send} onOpenArmory={() => setArmoryOpen(true)} onFullscreen={goFullscreen} />}

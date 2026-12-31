@@ -14,7 +14,7 @@ export const DEFAULT_ARMORY: ArmoryState = {
   equipped: "pistol",
 };
 
-const VALID: Weapon[] = ["pistol", "sniper", "burst", "plasma"];
+const VALID: Weapon[] = ["pistol", "rifle", "sniper", "burst", "plasma"];
 
 export function loadArmory(): ArmoryState {
   try {

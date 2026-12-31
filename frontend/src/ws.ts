@@ -119,7 +119,8 @@ export class Net {
   }
 
   private normalizeMode(raw: any): Mode {
-    return raw === "bomb" || raw === "pvp" || raw === "coop" ? raw : "coop";
+    if (raw === "pvp") return "arena";
+    return raw === "bomb" || raw === "arena" || raw === "coop" ? raw : "coop";
   }
 
   private connect() {
@@ -149,7 +150,7 @@ export class Net {
               id: String(pl?.id ?? ""),
               name: String(pl?.name ?? "Player"),
               color: ["cyan", "magenta", "amber", "lime"].includes(pl?.color) ? pl.color : "cyan",
-              team: pl?.team === "attackers" || pl?.team === "rescuers" ? pl.team : undefined,
+              team: ["attackers", "rescuers", "team1", "team2", "team3", "team4"].includes(pl?.team) ? pl.team : undefined,
               is_bot: Boolean(pl?.is_bot),
               hp: typeof pl?.hp === "number" ? pl.hp : 0,
               alive: typeof pl?.alive === "boolean" ? pl.alive : (Number(pl?.hp) || 0) > 0,
@@ -171,12 +172,19 @@ export class Net {
             }))
           : [];
         const bomb_state = mode === "bomb" ? parseBombState(msg.bomb_state) : undefined;
+        const arena_started = mode === "arena" ? Boolean(msg.arena_started) : undefined;
+        const team_counts =
+          mode === "arena" && msg.team_counts && typeof msg.team_counts === "object"
+            ? msg.team_counts
+            : undefined;
         this.onMsg({
           ...msg,
           mode,
           players,
           drones: mode === "coop" && Array.isArray(msg.drones) ? msg.drones : [],
           bomb_state,
+          ...(arena_started !== undefined ? { arena_started } : {}),
+          ...(team_counts ? { team_counts } : {}),
         });
         return;
       }
@@ -196,7 +204,7 @@ export class Net {
           shooter_id: String(msg.shooter_id ?? ""),
           target_id: String(msg.target_id ?? ""),
           killer_id: typeof msg.killer_id === "string" && msg.killer_id ? msg.killer_id : null,
-          weapon: (["pistol", "sniper", "burst", "plasma"].includes(msg.weapon) ? msg.weapon : "pistol") as Weapon,
+          weapon: (["pistol", "rifle", "sniper", "burst", "plasma"].includes(msg.weapon) ? msg.weapon : "pistol") as Weapon,
           zone: msg.zone === "head" ? "head" : "body",
           ...(typeof msg.distance_m === "number" ? { distance_m: msg.distance_m } : {}),
           ...(typeof msg.shot_seq === "number" ? { shot_seq: msg.shot_seq } : {}),
@@ -282,6 +290,10 @@ export class Net {
 
   sendStartBombMatch() {
     this.send({ type: "start_bomb_match" });
+  }
+
+  sendStartArenaMatch() {
+    this.send({ type: "start_arena_match" });
   }
 
   close() {

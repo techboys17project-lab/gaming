@@ -140,6 +140,7 @@ def haversine_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
 COOLDOWN, SHIELD, MAX_HP, MAX_AMMO, RELOAD = 0.25, 2.0, 100, 12, 1.2
 WEAPONS = {
     "pistol": {"cooldown": 0.25, "reload": 1.2, "body_damage": 20, "head_damage": 40, "body_score": 5, "head_score": -30},
+    "rifle":  {"cooldown": 0.16, "reload": 2.2, "body_damage": 24, "head_damage": 48, "body_score": 10, "head_score": -35},
     "sniper": {"cooldown": 1.0,  "reload": 5.0, "body_damage": 45, "head_damage": 80, "body_score": 20, "head_score": -60},
     "burst":  {"cooldown": 0.32, "reload": 1.8, "body_damage": 25, "head_damage": 50, "body_score": 10, "head_score": -35},
     "plasma": {"cooldown": 0.55, "reload": 2.2, "body_damage": 35, "head_damage": 65, "body_score": 15, "head_score": -45},
@@ -148,6 +149,10 @@ BUY_SECONDS, LIVE_SECONDS, BOMB_TIMER, ROUND_OVER_SECONDS = 8.0, 90.0, 300.0, 5.
 PLANT_SECONDS, DEFUSE_SECONDS = 3.0, 8.0
 DURATION = int(os.getenv("MATCH_SECONDS", "180"))
 TTL, COLORS = 600, ("cyan", "magenta", "amber", "lime")
+ARENA_TEAMS = ("team1", "team2", "team3", "team4")
+ARENA_TEAM_MAX = 4
+ARENA_TEAM_COLOR = {"team1": "cyan", "team2": "amber", "team3": "magenta", "team4": "lime"}
+VALID_TEAMS = ("attackers", "rescuers", *ARENA_TEAMS)
 
 _raw_origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8000")
 ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in _raw_origins.split(",") if o.strip()]
@@ -167,7 +172,7 @@ class Player:
     def __init__(s, name, color, is_bot=False, team="attackers"):
         s.pub, s.name, s.color, s.ws = uuid.uuid4().hex[:8], name, color, None
         s.is_bot = is_bot
-        s.team = team if team in ("attackers", "rescuers") else "attackers"
+        s.team = team if team in VALID_TEAMS else "attackers"
         s.coins = 0
         s.pos_x = 0.0
         s.pos_y = 0.0
@@ -187,6 +192,7 @@ class Room:
         s.code, s.players, s.host, s.state, s.mode = code, {}, None, "LOBBY", "coop"
         s.drones, s.wave, s.next_id, s.ends = [], 0, 0, 0.0
         s.bot_seq = 0
+        s.arena_started = False
         s.duration, s.dirty, s.synced, s.idle = DURATION, True, 0.0, time.time()
         s.anchor = dict(DEFAULT_ANCHOR)
         s.reset_bomb()
@@ -281,6 +287,9 @@ class Room:
                     "lat": p.pose_lat, "lng": p.pose_lng, "pose_updated_at": p.pose_updated_at, "ph": p.ph} for p in s.players.values()]}
         if s.mode == "bomb":
             snap["bomb_state"] = s.bomb_state()
+        elif s.mode in ("arena", "pvp"):
+            snap["arena_started"] = bool(getattr(s, "arena_started", False))
+            snap["team_counts"] = {t: sum(1 for pl in s.players.values() if pl.team == t) for t in ARENA_TEAMS}
         return snap
 
     async def send(s, p, msg):
@@ -292,11 +301,24 @@ class Room:
         msg = s.snapshot()
         await asyncio.gather(*(s.send(p, msg) for p in s.online()))
 
+    def _team_count(s, team: str) -> int:
+        return sum(1 for pl in s.players.values() if pl.team == team)
+
+    def _pick_open_arena_team(s) -> str | None:
+        counts = [(s._team_count(t), t) for t in ARENA_TEAMS]
+        counts.sort(key=lambda item: (item[0], ARENA_TEAMS.index(item[1])))
+        if counts and counts[0][0] < ARENA_TEAM_MAX:
+            return counts[0][1]
+        return None
+
     def start(s, mode, duration):
-        s.mode = mode if mode in ("coop", "pvp", "bomb") else "coop"
+        if mode == "pvp":
+            mode = "arena"
+        s.mode = mode if mode in ("coop", "arena", "bomb") else "coop"
         s.duration = min(600, max(30, duration))
         if s.mode == "bomb":
             # Separate Bomb Mode lifecycle: enter pre-match Attackers vs Rescuers lobby first.
+            s.arena_started = False
             s.players = {k: p for k, p in s.players.items() if p.ws or p.is_bot}
             for i, p in enumerate(s.players.values()):
                 p.reset()
@@ -305,6 +327,29 @@ class Room:
             s.state, s.ends, s.wave, s.drones = "LOBBY", 0.0, 0, []
             s.reset_bomb()
             return
+        if s.mode == "arena":
+            # Dedicated 4-team pre-match Arena lobby (max 4 per team, 16 total).
+            s.arena_started = False
+            s.players = {k: p for k, p in s.players.items() if p.ws or p.is_bot}
+            # Preserve existing valid arena teams within cap; reassign overflow.
+            used = {t: 0 for t in ARENA_TEAMS}
+            overflow = []
+            for p in s.players.values():
+                p.reset()
+                if p.team in ARENA_TEAMS and used[p.team] < ARENA_TEAM_MAX:
+                    used[p.team] += 1
+                    p.color = ARENA_TEAM_COLOR[p.team]
+                else:
+                    overflow.append(p)
+            for p in overflow:
+                t = min(ARENA_TEAMS, key=lambda name: used[name])
+                p.team = t
+                p.color = ARENA_TEAM_COLOR[t]
+                used[t] += 1
+            s.state, s.ends, s.wave, s.drones = "LOBBY", 0.0, 0, []
+            s.reset_bomb()
+            return
+        s.arena_started = False
         s.players = {k: p for k, p in s.players.items() if p.ws}
         player_list = list(s.players.values())
         count = max(1, len(player_list))
@@ -315,6 +360,25 @@ class Room:
             p.pitch = round(random.uniform(-4, 6), 1)
         s.state, s.ends, s.wave, s.drones = "COUNTDOWN", time.time() + 3, 0, []
         s.reset_bomb()
+
+    def start_arena_match(s, duration=None):
+        if duration is not None:
+            s.duration = min(600, max(30, int(duration)))
+        s.mode = "arena"
+        s.players = {k: p for k, p in s.players.items() if p.ws or p.is_bot}
+        player_list = list(s.players.values())
+        count = max(1, len(player_list))
+        for i, p in enumerate(player_list):
+            p.reset()
+            if p.team not in ARENA_TEAMS:
+                p.team = ARENA_TEAMS[i % len(ARENA_TEAMS)]
+            p.color = ARENA_TEAM_COLOR[p.team]
+            p.yaw = round(((i / count) * 360.0 + 180.0) % 360.0 - 180.0, 1)
+            p.pitch = round(random.uniform(-4, 6), 1)
+        s.reset_bomb()
+        s.arena_started = True
+        s.state, s.ends, s.wave, s.drones = "COUNTDOWN", time.time() + 3, 0, []
+        s.dirty = True
 
     def start_bomb_match(s, duration=None):
         if duration is not None:
@@ -408,7 +472,7 @@ class Room:
         await asyncio.gather(*(s.send(p, msg) for p in s.online()))
 
     def is_ally(s, a, b):
-        return a.team == b.team if s.mode == "bomb" else a.color == b.color
+        return a.team == b.team if s.mode in ("bomb", "arena", "pvp") else a.color == b.color
 
     def spawn_wave(s):
         s.wave += 1
@@ -534,10 +598,15 @@ class Room:
             await s.broadcast()
 
     async def _handle_switch_team(s, pid, p, m):
-        if s.state != "LOBBY" or s.mode != "bomb" or s.started:
+        if s.state != "LOBBY":
             return
+        is_bomb_lobby = s.mode == "bomb" and not s.started
+        is_arena_lobby = s.mode in ("arena", "pvp") and not getattr(s, "arena_started", False)
+        if not (is_bomb_lobby or is_arena_lobby):
+            return
+        valid = ("attackers", "rescuers") if is_bomb_lobby else ARENA_TEAMS
         new_team = m.get("team")
-        if new_team not in ("attackers", "rescuers"):
+        if new_team not in valid:
             return
         tid = m.get("target_id")
         target = None
@@ -545,23 +614,42 @@ class Room:
             target = p
         elif pid == s.host:
             target = s.players.get(tid) or next((pl for pl in s.players.values() if pl.pub == tid), None)
-        if target:
-            target.team = new_team
-            s.dirty = True
-
-    async def _handle_add_bot(s, pid, _p, m):
-        if pid != s.host or s.state != "LOBBY" or s.mode != "bomb" or s.started:
+        if not target:
             return
+        if is_arena_lobby and target.team != new_team and s._team_count(new_team) >= ARENA_TEAM_MAX:
+            await s.send(p, {"type": "room_error", "message": "Team is full (4/4)"})
+            return
+        target.team = new_team
+        if is_arena_lobby:
+            target.color = ARENA_TEAM_COLOR[new_team]
+        s.dirty = True
+
+    async def _handle_add_bot(s, pid, p, m):
+        if pid != s.host or s.state != "LOBBY":
+            return
+        is_bomb_lobby = s.mode == "bomb" and not s.started
+        is_arena_lobby = s.mode in ("arena", "pvp") and not getattr(s, "arena_started", False)
+        if not (is_bomb_lobby or is_arena_lobby):
+            return
+        valid = ("attackers", "rescuers") if is_bomb_lobby else ARENA_TEAMS
         team = m.get("team")
-        if team in ("attackers", "rescuers") and len(s.players) < 16:
-            s.bot_seq += 1
-            bot_key = f"bot_{uuid.uuid4().hex[:10]}"
-            bot_color = "amber" if team == "attackers" else "cyan"
-            s.players[bot_key] = Player(f"Bot {s.bot_seq}", bot_color, is_bot=True, team=team)
-            s.dirty = True
+        if team not in valid or len(s.players) >= 16:
+            return
+        if is_arena_lobby and s._team_count(team) >= ARENA_TEAM_MAX:
+            await s.send(p, {"type": "room_error", "message": "Team is full (4/4)"})
+            return
+        s.bot_seq += 1
+        bot_key = f"bot_{uuid.uuid4().hex[:10]}"
+        bot_color = ("amber" if team == "attackers" else "cyan") if is_bomb_lobby else ARENA_TEAM_COLOR[team]
+        s.players[bot_key] = Player(f"Bot {s.bot_seq}", bot_color, is_bot=True, team=team)
+        s.dirty = True
 
     async def _handle_remove_bot(s, pid, _p, m):
-        if pid != s.host or s.state != "LOBBY" or s.mode != "bomb" or s.started:
+        if pid != s.host or s.state != "LOBBY":
+            return
+        is_bomb_lobby = s.mode == "bomb" and not s.started
+        is_arena_lobby = s.mode in ("arena", "pvp") and not getattr(s, "arena_started", False)
+        if not (is_bomb_lobby or is_arena_lobby):
             return
         bid = m.get("bot_id") or m.get("target_id")
         if not bid:
@@ -572,6 +660,11 @@ class Room:
         if key:
             del s.players[key]
             s.dirty = True
+
+    async def _handle_start_arena_match(s, pid, _p, m):
+        if pid != s.host or s.state != "LOBBY" or s.mode not in ("arena", "pvp") or getattr(s, "arena_started", False):
+            return
+        s.start_arena_match(m.get("duration", s.duration))
 
     async def _handle_start_bomb_match(s, pid, _p, m):
         if pid != s.host or s.state != "LOBBY" or s.mode != "bomb" or s.started:
@@ -640,7 +733,7 @@ class Room:
         await s.send_bomb_state()
 
     async def _handle_hit(s, pid, p, m, now: float):
-        if not (s.state == "PLAYING" and p.hp > 0 and p.alive and s.mode in ("pvp", "bomb")):
+        if not (s.state == "PLAYING" and p.hp > 0 and p.alive and s.mode in ("pvp", "arena", "bomb")):
             return
         if s.mode == "bomb" and s.phase != "live":
             return
@@ -760,6 +853,8 @@ class Room:
                 await s.send_bomb_state()
         elif a == "start_bomb_match":
             await s._handle_start_bomb_match(pid, p, m)
+        elif a == "start_arena_match":
+            await s._handle_start_arena_match(pid, p, m)
         elif a == "bomb_plant_start":
             await s._handle_bomb_plant(pid, p, m, active=True, now=now)
         elif a == "bomb_plant_cancel":
@@ -860,10 +955,17 @@ async def ws_endpoint(ws: WebSocket, room_code: str, player_id: str = "", name: 
     p = room.players.get(player_id)
     if not p:
         if len(room.players) >= 16: return await ws.close(4001)
-        atk_cnt = sum(1 for pl in room.players.values() if pl.team == "attackers")
-        rsc_cnt = sum(1 for pl in room.players.values() if pl.team == "rescuers")
-        team = "attackers" if atk_cnt <= rsc_cnt else "rescuers"
-        p = room.players[player_id] = Player(name.strip()[:16] or "Player", color if color in COLORS else "cyan", team=team)
+        if room.mode in ("arena", "pvp"):
+            team = room._pick_open_arena_team()
+            if not team:
+                return await ws.close(4001)
+            p_color = ARENA_TEAM_COLOR[team]
+        else:
+            atk_cnt = sum(1 for pl in room.players.values() if pl.team == "attackers")
+            rsc_cnt = sum(1 for pl in room.players.values() if pl.team == "rescuers")
+            team = "attackers" if atk_cnt <= rsc_cnt else "rescuers"
+            p_color = color if color in COLORS else "cyan"
+        p = room.players[player_id] = Player(name.strip()[:16] or "Player", p_color, team=team)
     old, p.ws = p.ws, ws
     if old:
         with suppress(Exception): await old.close(4002)

@@ -47,29 +47,6 @@ interface Props {
   onDoneEditing(): void;
 }
 
-const BulletIcon = ({ className = "h-8 w-8" }: { className?: string }) => (
-  <svg viewBox="0 0 36 36" fill="currentColor" className={className} aria-hidden="true">
-    <path d="M9 28v-9c0-5 2.5-9.5 3.5-11 1 1.5 3.5 6 3.5 11v9H9Zm11 0v-11c0-4.5 2-8.5 3-10 1 1.5 3 5.5 3 10v11h-6Z" opacity=".95" />
-    <rect x="8.5" y="29" width="8" height="2.5" rx="1" />
-    <rect x="19.5" y="29" width="7" height="2.5" rx="1" />
-  </svg>
-);
-
-const ScopeIcon = ({ className = "h-7 w-7" }: { className?: string }) => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
-    <circle cx="12" cy="12" r="7" />
-    <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
-    <path d="M12 2v4M12 18v4M2 12h4M18 12h4" strokeLinecap="round" />
-  </svg>
-);
-
-const ReloadIcon = ({ className = "h-6 w-6" }: { className?: string }) => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className={className} aria-hidden="true">
-    <path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5" strokeLinecap="round" strokeLinejoin="round" />
-    <path d="M20 3.5v5h-5" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-);
-
 const GearIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-5 w-5" aria-hidden="true">
     <circle cx="12" cy="12" r="3.2" />
@@ -137,7 +114,7 @@ export default function HUD(p: Props) {
   const teamColor = HEX[me.color];
   const displayScore = state.mode === "coop" ? p.soloScore : me.score;
   const isBomb = state.mode === "bomb" && Boolean(state.bomb_state);
-  const isTeamMode = state.mode === "bomb" || state.mode === "pvp";
+  const isTeamMode = state.mode === "bomb" || state.mode === "arena" || state.mode === "pvp";
   const bs = state.bomb_state;
   const isAlive = me.alive !== false && me.hp > 0;
   const spectating = isTeamMode && !isAlive;
@@ -203,7 +180,7 @@ export default function HUD(p: Props) {
                 {Math.floor(t / 60)}:{String(t % 60).padStart(2, "0")}
               </span>
               <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-amber-300">
-                {state.mode === "coop" ? `W${p.soloWave}` : "PvP"}
+                {state.mode === "coop" ? `W${p.soloWave}` : state.mode === "arena" ? "ARENA" : "PvP"}
               </span>
             </>
           )}
@@ -313,8 +290,8 @@ export default function HUD(p: Props) {
         </div>
       )}
 
-      {/* ADS active pill + Night Vision tag + PvP Locked Target badge */}
-      {!editing && (p.ads || p.nightVision || ((state.mode === "pvp" || state.mode === "bomb") && p.lockedTarget)) && (
+      {/* ADS active pill + Night Vision tag + PvP/Arena Locked Target badge */}
+      {!editing && (p.ads || p.nightVision || ((state.mode === "pvp" || state.mode === "arena" || state.mode === "bomb") && p.lockedTarget)) && (
         <div className="pointer-events-auto absolute left-1/2 top-24 flex -translate-x-1/2 items-center gap-1.5">
           {p.nightVision && (
             <div className="pointer-events-none rounded-full border border-emerald-400/50 bg-emerald-950/60 px-2 py-0.5 text-[9px] font-black tracking-widest text-emerald-300">
@@ -326,7 +303,7 @@ export default function HUD(p: Props) {
               {WEAPON_STATS[p.weapon].adsZoom.toFixed(1)}×
             </div>
           )}
-          {(state.mode === "pvp" || state.mode === "bomb") && p.lockedTarget && (
+          {(state.mode === "pvp" || state.mode === "arena" || state.mode === "bomb") && p.lockedTarget && (
             <button
               onPointerDown={e => { e.preventDefault(); e.stopPropagation(); p.onCycleTarget(); }}
               title="Tap to cycle target (Tab / T)"
@@ -667,16 +644,18 @@ export default function HUD(p: Props) {
         onPointerUp={editing ? endDrag : e => { e.stopPropagation(); p.onFireUp(); }}
         onPointerCancel={editing ? endDrag : () => p.onFireUp()}
         aria-label="Fire"
-        className={`tac-btn pointer-events-auto absolute h-24 w-24 border-2 ${
+        className={`tac-btn pointer-events-auto absolute h-24 w-24 overflow-hidden rounded-full border-0 bg-transparent p-0 transition-transform active:scale-95 ${
           editing
-            ? "edit-ring bg-amber-400/20 text-amber-200"
-            : "border-amber-300/80 bg-slate-950/45 text-amber-200 shadow-[0_0_28px_rgba(251,191,36,0.28)] active:border-amber-200 active:bg-amber-400/35 active:shadow-[0_0_40px_rgba(251,191,36,0.55)]"
+            ? "edit-ring"
+            : "drop-shadow-[0_4px_18px_rgba(251,191,36,0.4)] active:drop-shadow-[0_0_24px_rgba(251,191,36,0.8)]"
         }`}
       >
-        <div className="flex flex-col items-center">
-          <BulletIcon className="h-10 w-10" />
-          <span className="-mt-1 text-[9px] font-black tracking-widest opacity-85">FIRE</span>
-        </div>
+        <img
+          src="/assets/btn-fire.png"
+          alt="Fire"
+          draggable={false}
+          className="pointer-events-none h-full w-full select-none object-contain"
+        />
       </button>
       ))}
 
@@ -699,16 +678,23 @@ export default function HUD(p: Props) {
           onPointerUp={editing ? endDrag : e => { e.stopPropagation(); p.onFireUp(); }}
           onPointerCancel={editing ? endDrag : () => p.onFireUp()}
           aria-label="Left fire"
-          className={`tac-btn pointer-events-auto absolute h-[74px] w-[74px] border-2 ${
+          className={`tac-btn pointer-events-auto absolute h-[74px] w-[74px] overflow-hidden rounded-full border-0 bg-transparent p-0 transition-transform active:scale-95 ${
             editing
-              ? "edit-ring bg-amber-400/15 text-amber-200"
-              : "border-slate-200/55 bg-slate-950/38 text-slate-100 active:border-amber-300 active:bg-amber-400/30"
+              ? "edit-ring"
+              : "drop-shadow-[0_4px_14px_rgba(251,191,36,0.35)] active:drop-shadow-[0_0_20px_rgba(251,191,36,0.75)]"
           }`}
         >
-          <div className="flex flex-col items-center">
-            <BulletIcon className="h-8 w-8" />
-            {editing && <span className="-mt-1 text-[8px] font-black">L-FIRE</span>}
-          </div>
+          <img
+            src="/assets/btn-fire.png"
+            alt="Left fire"
+            draggable={false}
+            className="pointer-events-none h-full w-full select-none object-contain"
+          />
+          {editing && (
+            <span className="absolute inset-x-0 bottom-1 text-center text-[8px] font-black text-amber-200 [text-shadow:0_1px_4px_rgba(0,0,0,0.95)]">
+              L-FIRE
+            </span>
+          )}
         </button>
       )}
 
@@ -731,18 +717,20 @@ export default function HUD(p: Props) {
         onPointerCancel={editing ? endDrag : () => p.onAdsUp()}
         aria-label="Aim scope"
         aria-pressed={p.ads}
-        className={`tac-btn pointer-events-auto absolute h-16 w-16 border-2 ${
+        className={`tac-btn pointer-events-auto absolute h-[68px] w-[68px] overflow-hidden rounded-full border-0 bg-transparent p-0 transition-transform active:scale-95 ${
           editing
-            ? "edit-ring bg-cyan-400/15 text-cyan-200"
+            ? "edit-ring"
             : p.ads
-              ? "border-cyan-300 bg-cyan-400/30 text-cyan-100 shadow-[0_0_24px_rgba(34,211,238,0.45)]"
-              : "border-slate-200/55 bg-slate-950/42 text-slate-100"
+              ? "ring-2 ring-amber-300/90 drop-shadow-[0_0_22px_rgba(251,191,36,0.75)]"
+              : "drop-shadow-[0_4px_14px_rgba(0,0,0,0.65)]"
         }`}
       >
-        <div className="flex flex-col items-center">
-          <ScopeIcon className="h-6 w-6" />
-          <span className="mt-0.5 text-[8px] font-black tracking-widest">AIM</span>
-        </div>
+        <img
+          src="/assets/btn-aim.png"
+          alt="Aim"
+          draggable={false}
+          className="pointer-events-none h-full w-full select-none object-contain"
+        />
       </button>
       )}
 
@@ -764,19 +752,22 @@ export default function HUD(p: Props) {
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         aria-label="Reload"
-        className={`tac-btn pointer-events-auto absolute h-14 w-14 border-2 ${
+        className={`tac-btn pointer-events-auto absolute h-[62px] w-[62px] overflow-visible rounded-full border-0 bg-transparent p-0 transition-transform active:scale-95 ${
           editing
-            ? "edit-ring bg-slate-800/60 text-amber-200"
+            ? "edit-ring"
             : me.reloading
-              ? "border-cyan-300/80 bg-cyan-950/55 text-cyan-200"
+              ? "drop-shadow-[0_0_20px_rgba(34,211,238,0.75)]"
               : me.ammo === 0
-                ? "border-rose-400/90 bg-rose-950/55 text-rose-200"
-                : "border-slate-200/45 bg-slate-950/42 text-slate-100"
+                ? "ring-2 ring-rose-400/90 drop-shadow-[0_0_18px_rgba(244,63,94,0.75)]"
+                : "drop-shadow-[0_4px_14px_rgba(0,0,0,0.65)]"
         }`}
       >
-        <div className={me.reloading ? "animate-spin" : ""}>
-          <ReloadIcon className="h-6 w-6" />
-        </div>
+        <img
+          src="/assets/btn-reload.png"
+          alt="Reload"
+          draggable={false}
+          className={`pointer-events-none h-full w-full select-none rounded-full object-contain ${me.reloading ? "animate-spin" : ""}`}
+        />
         {!editing && (
           <span className="absolute -bottom-1 -right-1 rounded-full border border-slate-700 bg-slate-950 px-1.5 text-[9px] font-black text-amber-300">
             {me.ammo}

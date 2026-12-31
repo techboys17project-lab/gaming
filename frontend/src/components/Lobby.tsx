@@ -12,7 +12,7 @@ interface Props {
   fullscreen: boolean;
   setName(n: string): void;
   setColor(c: Color): void;
-  join(c: string, autoMode?: "coop" | "bomb"): void;
+  join(c: string, autoMode?: "coop" | "arena" | "bomb"): void;
   leave(): void;
   send(m: object): void;
   onOpenArmory(): void;
@@ -158,7 +158,7 @@ export default function Lobby(p: Props) {
 
   const menuItems: { id: MenuTab; label: string; icon: JSX.Element }[] = [
     { id: "solo", label: "SINGLE PLAYER", icon: <SoloIcon /> },
-    { id: "multi", label: "MULTIPLAYER", icon: <MultiIcon /> },
+    { id: "multi", label: "ARENA", icon: <MultiIcon /> },
     { id: "bomb", label: "BOMB MODE", icon: <BombIcon /> },
     { id: "profile", label: "PROFILE", icon: <ProfileIcon /> },
     { id: "settings", label: "SETTINGS", icon: <GearIcon /> },
@@ -279,7 +279,7 @@ export default function Lobby(p: Props) {
               <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2">
                 <h2 className="text-xs font-black uppercase tracking-[0.2em] text-red-400">
                   {tab === "multi"
-                    ? "Multiplayer With Friends"
+                    ? "Arena (4 Teams)"
                     : tab === "bomb"
                       ? "Bomb Mode Lobby"
                       : tab === "profile"
@@ -295,16 +295,16 @@ export default function Lobby(p: Props) {
                 </button>
               </div>
 
-              {/* MULTIPLAYER PANEL (strictly PvP) */}
+              {/* ARENA PANEL (4-team lobby, max 4 per team) */}
               {tab === "multi" && (
                 <div className="space-y-3">
                   {!p.room ? (
                     <>
                       <button
-                        onClick={() => p.join(makeCode())}
+                        onClick={() => p.join(makeCode(), "arena")}
                         className="w-full rounded-lg bg-red-600 py-2.5 text-xs font-black uppercase tracking-[0.18em] text-white shadow-[0_0_18px_rgba(220,38,38,0.45)] transition hover:bg-red-500"
                       >
-                        Create PvP Room
+                        Create Arena Room
                       </button>
 
                       <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-slate-400">
@@ -323,7 +323,7 @@ export default function Lobby(p: Props) {
                         />
                         <button
                           disabled={code.length !== 4}
-                          onClick={() => p.join(code)}
+                          onClick={() => p.join(code, "arena")}
                           className="rounded-lg bg-white px-5 text-xs font-black uppercase tracking-wider text-slate-950 transition hover:bg-slate-200 disabled:opacity-40"
                         >
                           Join

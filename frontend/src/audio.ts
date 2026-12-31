@@ -8,6 +8,7 @@ let wetBus: GainNode | null = null;
 
 const buffers: Record<string, AudioBuffer> = {};
 const loading = new Set<string>();
+let rifleLoopSrc: AudioBufferSourceNode | null = null;
 
 function loadUrl(c: AudioContext, url: string) {
   if (buffers[url] || loading.has(url)) return;
@@ -197,9 +198,43 @@ function tone(
 }
 
 export const sfx = {
+  startRifleLoop: () => {
+    const c = ensure();
+    if (!c) return;
+    if (rifleLoopSrc) return;
+    const url = WEAPON_STATS.rifle.fireSoundUrl;
+    if (!url) return;
+    const buf = buffers[url];
+    if (!buf) {
+      loadUrl(c, url);
+      return;
+    }
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    const g = c.createGain();
+    g.gain.value = 1.0;
+    src.connect(g).connect(c.destination);
+    src.start(0);
+    rifleLoopSrc = src;
+    src.onended = () => {
+      if (rifleLoopSrc === src) rifleLoopSrc = null;
+    };
+  },
+  stopRifleLoop: () => {
+    if (!rifleLoopSrc) return;
+    try {
+      rifleLoopSrc.stop();
+      rifleLoopSrc.disconnect();
+    } catch {
+      /* already stopped */
+    }
+    rifleLoopSrc = null;
+  },
   fire: (weapon: Weapon) => {
     const c = ensure();
     if (!c) return;
+    if (weapon === "rifle" && rifleLoopSrc) return;
     if (playUrl(c, WEAPON_STATS[weapon].fireSoundUrl, 1.0)) return;
     if (weapon === "sniper") {
       noiseBurst(c, 0, 0.11, "highpass", 2600, 420, 1.0, 0.55, 0.75);

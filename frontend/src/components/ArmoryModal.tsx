@@ -106,12 +106,16 @@ export default function ArmoryModal({ armory, onBuy, onEquip, onClose }: Props) 
                 </div>
 
                 {/* Weapon sprite or clean SVG fallback */}
-                <div className="grid h-16 place-items-center rounded-lg bg-slate-950/65">
+                <div className="grid h-16 place-items-center overflow-hidden rounded-lg bg-slate-950/65">
                   {spec.imageUrl ? (
                     <img
                       src={spec.imageUrl}
                       alt={spec.label}
-                      className="h-14 w-full object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.7)]"
+                      className={
+                        spec.imageUrl.endsWith(".jpg")
+                          ? "h-full w-full object-cover object-center"
+                          : "h-14 w-full object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.7)]"
+                      }
                     />
                   ) : (
                     <WeaponFallbackIcon weapon={id} />

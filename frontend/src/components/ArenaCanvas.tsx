@@ -6,7 +6,7 @@ import { ArmoryState } from "../armory";
 import { startCamera, stopCamera, wake, unwake } from "../camera";
 import { sfx } from "../audio";
 import { DEFAULT_LAYOUT, loadSettings, saveSettings } from "../settings";
-import { drawFallbackWeapon, drawPistol, drawPistolADS, drawSniper, drawSniperScope, GunAnchor, WEAPON_STATS } from "../weapons";
+import { drawFallbackWeapon, drawPistol, drawPistolADS, drawRifle, drawRifleScope, drawSniper, drawSniperScope, GunAnchor, WEAPON_STATS } from "../weapons";
 import { BtnPos, Color, ControlId, HEX, HitEvent, HitZone, HudSettings, Player, State, Weapon } from "../types";
 
 export interface Aim { yaw: number; pitch: number; rawYaw: number; rawPitch: number; yaw0: number; pitch0: number; gyro: boolean; }
@@ -215,10 +215,12 @@ export default function ArenaCanvas(props: Props) {
 
   useEffect(() => () => cancelPlantHold(), []);
 
-  // Friendly fire guard: teammates (matching team in bomb mode, or matching color in pvp) are NEVER hostile.
+  // Friendly fire guard: teammates (matching team in bomb/arena/pvp, or matching color fallback) are NEVER hostile.
   const isTeammate = (p: Player) =>
-    props.state.mode === "bomb" ? p.team === props.me.team : p.color === props.me.color;
-  const isTeamMode = props.state.mode === "bomb" || props.state.mode === "pvp";
+    props.state.mode === "bomb" || props.state.mode === "arena" || props.state.mode === "pvp"
+      ? p.team === props.me.team
+      : p.color === props.me.color;
+  const isTeamMode = props.state.mode === "bomb" || props.state.mode === "arena" || props.state.mode === "pvp";
   const selfAlive = props.me.alive !== false && props.me.hp > 0;
   const livingTeammates = isTeamMode
     ? props.state.players.filter(
@@ -257,7 +259,7 @@ export default function ArenaCanvas(props: Props) {
   const hostileAll = props.state.players.filter(p => p.id !== props.me.id && !isTeammate(p));
   const fallbackCandidates = hostileOnline.length ? hostileOnline : hostileAll;
   const lockedTarget =
-    props.state.mode === "pvp" || props.state.mode === "bomb"
+    props.state.mode === "pvp" || props.state.mode === "arena" || props.state.mode === "bomb"
       ? fallbackCandidates.find(p => p.id === lockedId) ?? fallbackCandidates[0] ?? null
       : null;
 
@@ -375,6 +377,7 @@ export default function ArenaCanvas(props: Props) {
   }, [props.lastHit, props.me.id]);
 
   const stopAutoFire = () => {
+    sfx.stopRifleLoop();
     if (holdTimer.current !== null) {
       window.clearInterval(holdTimer.current);
       holdTimer.current = null;
@@ -582,11 +585,11 @@ export default function ArenaCanvas(props: Props) {
         }
       }
 
-      // PvP & Bomb room players (with Friendly Fire / Teammate indicator!)
-      if (state.mode === "pvp" || state.mode === "bomb") {
+      // PvP, Arena & Bomb room players (with Friendly Fire / Teammate indicator!)
+      if (state.mode === "pvp" || state.mode === "arena" || state.mode === "bomb") {
         for (const pl of state.players) {
           if (pl.id === me.id || (!pl.online && !pl.is_bot) || pl.hp <= 0 || pl.alive === false) continue;
-          const friendly = state.mode === "bomb" ? pl.team === me.team : pl.color === me.color;
+          const friendly = state.mode === "bomb" || state.mode === "arena" || state.mode === "pvp" ? pl.team === me.team : pl.color === me.color;
           const baseYaw = pl.yaw ?? 0;
           const basePitch = pl.pitch ?? 0;
           const ph = pl.ph ?? 0;
@@ -661,7 +664,7 @@ export default function ArenaCanvas(props: Props) {
         lastYawPush.current = now;
         setPlayerYaw(a.yaw);
       }
-      if ((state.mode === "bomb" || state.mode === "pvp") && me.alive !== false && me.hp > 0 && now - lastPoseSend.current > 400) {
+      if ((state.mode === "bomb" || state.mode === "arena" || state.mode === "pvp") && me.alive !== false && me.hp > 0 && now - lastPoseSend.current > 400) {
         lastPoseSend.current = now;
         live.current.send({
           type: "pose",
@@ -675,7 +678,7 @@ export default function ArenaCanvas(props: Props) {
       if (now - lastZoneCheck.current > 120) {
         lastZoneCheck.current = now;
         let nextZone: HitZone | null = null;
-        if (state.mode === "pvp" || state.mode === "bomb") {
+        if (state.mode === "pvp" || state.mode === "arena" || state.mode === "bomb") {
           for (const pt of fx.current.playerTargets) {
             if (pt.friendly) continue;
             if (Math.hypot(cx - pt.x, cy - pt.headY) <= pt.headR) { nextZone = "head"; break; }
@@ -759,6 +762,7 @@ export default function ArenaCanvas(props: Props) {
 
       const adsAmt = Math.max(0, Math.min(1, (z - 1) / Math.max(0.1, stats.adsZoom - 1)));
       const sniperScoped = wep === "sniper" && adsAmt > 0.35;
+      const rifleScoped = wep === "rifle" && adsAmt > 0.35;
 
       // First-person weapon viewmodel (or held C4 bomb when carrier selects bomb slot)
       const holdingBomb =
@@ -781,6 +785,8 @@ export default function ArenaCanvas(props: Props) {
           g.restore();
         }
         anchorRef.current = { mx: cx, my: h * 0.72, sx: cx, sy: h * 0.72 };
+      } else if (rifleScoped) {
+        anchorRef.current = { mx: cx, my: h * 0.72, sx: cx + 40, sy: h * 0.72 };
       } else if (!sniperScoped) {
         const boltProg =
           wep === "sniper" && fx.current.shotWeapon === "sniper" && age > 350 && age < 860
@@ -790,11 +796,13 @@ export default function ArenaCanvas(props: Props) {
         const anchor =
           wep === "sniper"
             ? drawSniper(g, w, h, gunKick, boltProg, sw.x + bobX, sw.y + bobY)
-            : wep === "pistol"
-              ? adsAmt > 0.35
-                ? drawPistolADS(g, w, h, gunKick, adsAmt, sw.x + bobX, sw.y + bobY)
-                : drawPistol(g, w, h, gunKick, adsAmt, sw.x + bobX, sw.y + bobY)
-              : drawFallbackWeapon(g, w, h, wep, gunKick, adsAmt, sw.x + bobX, sw.y + bobY);
+            : wep === "rifle"
+              ? drawRifle(g, w, h, gunKick, sw.x + bobX, sw.y + bobY)
+              : wep === "pistol"
+                ? adsAmt > 0.35
+                  ? drawPistolADS(g, w, h, gunKick, adsAmt, sw.x + bobX, sw.y + bobY)
+                  : drawPistol(g, w, h, gunKick, adsAmt, sw.x + bobX, sw.y + bobY)
+                : drawFallbackWeapon(g, w, h, wep, gunKick, adsAmt, sw.x + bobX, sw.y + bobY);
         anchorRef.current = anchor;
 
         if (age < 75 && fx.current.shotWeapon === wep) {
@@ -821,6 +829,8 @@ export default function ArenaCanvas(props: Props) {
 
       if (holdingBomb) {
         // Hide center aim crosshair/reticle while BOMB is equipped.
+      } else if (rifleScoped) {
+        drawRifleScope(g, w, h, adsAmt, fx.current.shotWeapon === "rifle" ? kick : 0);
       } else if (sniperScoped) {
         drawSniperScope(g, w, h, adsAmt);
       } else {
@@ -932,7 +942,7 @@ export default function ArenaCanvas(props: Props) {
 
   const cycleTarget = () => {
     const { state, me } = live.current;
-    const isAlly = (p: Player) => (state.mode === "bomb" ? p.team === me.team : p.color === me.color);
+    const isAlly = (p: Player) => (state.mode === "bomb" || state.mode === "arena" || state.mode === "pvp" ? p.team === me.team : p.color === me.color);
     const alive = state.players.filter(p => p.id !== me.id && !isAlly(p) && p.online && p.hp > 0);
     const list = alive.length ? alive : state.players.filter(p => p.id !== me.id && !isAlly(p));
     if (!list.length) return;
@@ -960,7 +970,7 @@ export default function ArenaCanvas(props: Props) {
     const stats = WEAPON_STATS[wep];
     if (modalRef.current || waveBreakRef.current || bombEquippedRef.current || state.state !== "PLAYING" || !me.hp || me.alive === false || me.reloading) return;
     if (now - fx.current.shot < fx.current.shotCooldown) return;
-    if (fx.current.ammo <= 0) { sfx.empty(); return reload(); }
+    if (fx.current.ammo <= 0) { sfx.stopRifleLoop(); sfx.empty(); return reload(); }
     fx.current.ammo--;
     fx.current.shot = now;
     fx.current.shotCooldown = stats.cooldown;
@@ -1136,8 +1146,22 @@ export default function ArenaCanvas(props: Props) {
   };
 
   const handleFireDown = () => {
-    fire();
     stopAutoFire();
+    const { state, me } = live.current;
+    if (
+      weaponRef.current === "rifle" &&
+      !modalRef.current &&
+      !waveBreakRef.current &&
+      !bombEquippedRef.current &&
+      state.state === "PLAYING" &&
+      me.hp > 0 &&
+      me.alive !== false &&
+      !me.reloading &&
+      fx.current.ammo > 0
+    ) {
+      sfx.startRifleLoop();
+    }
+    fire();
     holdTimer.current = window.setInterval(fire, 140);
   };
 
@@ -1166,6 +1190,7 @@ export default function ArenaCanvas(props: Props) {
       if (e.code === "Digit2" && props.armory.owned[1]) selectWeapon(props.armory.owned[1]);
       if (e.code === "Digit3" && props.armory.owned[2]) selectWeapon(props.armory.owned[2]);
       if (e.code === "Digit4" && props.armory.owned[3]) selectWeapon(props.armory.owned[3]);
+      if (e.code === "Digit5" && props.armory.owned[4]) selectWeapon(props.armory.owned[4]);
       if (e.code === "Tab" || e.code === "KeyT") { e.preventDefault(); cycleTarget(); }
       if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
         if (settingsRef.current.adsMode === "hold") setAds(true);
