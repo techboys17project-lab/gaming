@@ -144,8 +144,8 @@ export default function BombLobby({ state, you, fullscreen, send, onLeave, onFul
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-slate-950 text-white">
       <img
-        src={PUDHERI_BOMB_MAP.imageUrl}
-        alt="Operation Pudheri tactical briefing map"
+        src="/lobby-bg.jpg"
+        alt="Bomb Mode briefing backdrop"
         className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-45"
       />
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-slate-950/85 via-slate-950/55 to-slate-950/90" />

@@ -160,7 +160,7 @@ export function enuFromAnchor(target: GeoPoint, anchor: GeoPoint = MAP_CONFIG.an
 
 export const PUDHERI_BOMB_MAP: BombMapPack = {
   id: "pudheri_periyapalaiyathu_30m",
-  mapMode: "uploaded_only",
+  mapMode: "gps_anchored",
   name: "OPERATION PUDHERI",
   locationLabel: "periyapalaiyathu amman, Pudheri (13.0846° N, 79.6283° E)",
   imageUrl: "/assets/pudheri-bomb-map.png",

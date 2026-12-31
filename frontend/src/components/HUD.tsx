@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import BombRadarCanvas from "./BombRadarCanvas";
+import { useRef } from "react";
+import LiveBombMap from "./LiveBombMap";
 import { BtnPos, ControlId, HEX, HitZone, HudSettings, Player, State, Weapon } from "../types";
 import { WEAPON_STATS } from "../weapons";
 
@@ -22,6 +22,7 @@ interface Props {
   reticleZone: HitZone;
   playerYaw: number;
   selfEnu?: { x: number; y: number };
+  playerGeo?: { lat: number; lng: number } | null;
   gpsStatus?: { acc: number | null; weak: boolean; stale: boolean };
   spectateTarget: Player | null;
   spectateCount: number;
@@ -85,7 +86,6 @@ export default function HUD(p: Props) {
   const t = Math.ceil(state.left);
   const dragging = useRef<ControlId | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const [headingUp, setHeadingUp] = useState(false);
 
   const posStyle = (id: ControlId) => ({
     left: `${settings.layout[id].x}%`,
@@ -452,15 +452,13 @@ export default function HUD(p: Props) {
         </div>
       )}
 
-      {/* Bomb Mode: Carrier outside A/B prompt (uploaded_only shows clean A / B ZONE status instead of 8km GPS distance) */}
+      {/* Bomb Mode: Carrier outside A/B prompt using live WGS84 distanceTo */}
       {!editing && isCarrier && bs?.phase === "live" && !p.insideSpot && (
         <div
           className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-xs font-bold tracking-wide text-amber-200 [text-shadow:0_2px_8px_rgba(0,0,0,0.9)]"
           style={{ bottom: "max(8rem, calc(env(safe-area-inset-bottom) + 7rem))" }}
         >
-          {(bs.map_mode ?? "uploaded_only") === "uploaded_only"
-            ? "A / B ZONE • EQUIP BOMB TO PLANT"
-            : `Move to A/B to plant${p.nearestSpotDist !== null ? ` • ${Math.ceil(p.nearestSpotDist)}m` : ""}`}
+          Move to A/B to plant{p.nearestSpotDist !== null ? ` • ${Math.ceil(p.nearestSpotDist)}m` : ""}
         </div>
       )}
 
@@ -513,20 +511,18 @@ export default function HUD(p: Props) {
         </button>
       )}
 
-      {/* Top-left fixed North-up canvas radar projected via mapSync (getPlayerMapPixel / localMetersToPixel) */}
+      {/* Top-left live Leaflet + OpenStreetMap radar anchored at [13.0846, 79.6283] */}
       {!editing && isBomb && bs && (
-        <BombRadarCanvas
+        <LiveBombMap
           bs={bs}
           me={me}
           players={state.players}
           myTeam={myTeam}
-          selfEnu={p.selfEnu}
+          playerGeo={p.playerGeo}
           gpsStatus={p.gpsStatus}
           radarYaw={radarYaw}
           spectating={spectating}
           spectateTarget={p.spectateTarget}
-          headingUp={headingUp}
-          onToggleHeading={() => setHeadingUp(v => !v)}
         />
       )}
 

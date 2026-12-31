@@ -270,7 +270,7 @@ class Room:
         s.site_yaw = 0.0
         s.site_pitch = -2.0
         s.map_id = PUDHERI_MAP_ID
-        s.map_mode = "uploaded_only"
+        s.map_mode = "gps_anchored"
         s.radius_meters = 30
         s.scan_lock_radius_m = int(SCAN_LOCK_RADIUS_M)
         s.preload_radius_m = int(PRELOAD_RADIUS_M)
@@ -313,12 +313,8 @@ class Room:
 
     def _player_zone_metrics(s, p) -> tuple[float | None, bool, bool]:
         if p.pose_lat is None or p.pose_lng is None:
-            is_uploaded = getattr(s, "map_mode", "uploaded_only") == "uploaded_only"
-            return None, is_uploaded, is_uploaded
+            return None, False, False
         dist = haversine_m(p.pose_lat, p.pose_lng, s.anchor["lat"], s.anchor["lng"])
-        if getattr(s, "map_mode", "uploaded_only") == "uploaded_only":
-            # In uploaded_only mode, keep distance informational only — never block in_play_zone by 8km GPS drift.
-            return round(dist, 2), True, True
         return round(dist, 2), dist <= SCAN_LOCK_RADIUS_M, dist <= float(getattr(s, "radius_meters", 30) or 30)
 
     def _player_spawn_metrics(s, p) -> tuple[float | None, bool]:
@@ -354,7 +350,7 @@ class Room:
             "started": bool(getattr(s, "started", False)),
             "combat_active": bool(getattr(s, "combat_active", False)),
             "map_id": getattr(s, "map_id", PUDHERI_MAP_ID),
-            "map_mode": getattr(s, "map_mode", "uploaded_only"),
+            "map_mode": "gps_anchored",
             "round_number": s.round_number,
             "phase": s.phase,
             "phase_ends_at": float(getattr(s, "phase_ends_at", 0.0) or 0.0),
@@ -914,12 +910,7 @@ class Room:
         if not p.alive or p.hp <= 0:
             await s.send(p, {"type": "bomb_error", "message": "Eliminated players cannot plant"})
             return
-        is_uploaded = getattr(s, "map_mode", "uploaded_only") == "uploaded_only"
-        if is_uploaded:
-            if isinstance(m.get("x"), (int, float)) and isinstance(m.get("y"), (int, float)):
-                p.pos_x = float(m["x"])
-                p.pos_y = float(m["y"])
-        elif isinstance(m.get("lat"), (int, float)) and isinstance(m.get("lng"), (int, float)):
+        if isinstance(m.get("lat"), (int, float)) and isinstance(m.get("lng"), (int, float)):
             p.pos_x, p.pos_y = latlng_to_meters(s.anchor["lat"], s.anchor["lng"], float(m["lat"]), float(m["lng"]))
         elif isinstance(m.get("x"), (int, float)) and isinstance(m.get("y"), (int, float)):
             p.pos_x = float(m["x"])
@@ -945,18 +936,13 @@ class Room:
         s._ensure_bomb_defaults()
         active = bool(m.get("active", True))
         if active and s.phase == "live" and s.bomb_status == "planted" and p.team == "rescuers":
-            is_uploaded = getattr(s, "map_mode", "uploaded_only") == "uploaded_only"
-            if is_uploaded:
-                if isinstance(m.get("x"), (int, float)) and isinstance(m.get("y"), (int, float)):
-                    p.pos_x = float(m["x"])
-                    p.pos_y = float(m["y"])
-            elif isinstance(m.get("lat"), (int, float)) and isinstance(m.get("lng"), (int, float)):
+            if isinstance(m.get("lat"), (int, float)) and isinstance(m.get("lng"), (int, float)):
                 p.pos_x, p.pos_y = latlng_to_meters(s.anchor["lat"], s.anchor["lng"], float(m["lat"]), float(m["lng"]))
             elif isinstance(m.get("x"), (int, float)) and isinstance(m.get("y"), (int, float)):
                 p.pos_x = float(m["x"])
                 p.pos_y = float(m["y"])
             target_spot = next((sp for sp in s.spots if sp.get("id") == s.planted_spot), None)
-            if target_spot and not is_uploaded and not getattr(s, "override_anchor", False):
+            if target_spot and not getattr(s, "override_anchor", False):
                 if math.hypot(p.pos_x - target_spot["x"], p.pos_y - target_spot["y"]) > target_spot.get("radius_m", SPOT_RADIUS_M) + 2.0:
                     await s.send(p, {"type": "bomb_error", "message": f"Move closer to site {s.planted_spot} to defuse"})
                     return
@@ -1144,9 +1130,7 @@ class Room:
                 p.pose_accuracy_m = acc_val
                 p.pose_lat = new_lat
                 p.pose_lng = new_lng
-                # Only overwrite local radar plane x/y from GPS when using gps_anchored mode.
-                if getattr(s, "map_mode", "uploaded_only") == "gps_anchored":
-                    p.pos_x, p.pos_y = latlng_to_meters(s.anchor["lat"], s.anchor["lng"], p.pose_lat, p.pose_lng)
+                p.pos_x, p.pos_y = latlng_to_meters(s.anchor["lat"], s.anchor["lng"], p.pose_lat, p.pose_lng)
                 p.latest_pose = {
                     "lat": p.pose_lat,
                     "lng": p.pose_lng,

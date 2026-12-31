@@ -5,6 +5,7 @@ import ArmoryModal from "./ArmoryModal";
 import { ArmoryState } from "../armory";
 import { startCamera, stopCamera, wake, unwake } from "../camera";
 import { sfx } from "../audio";
+import L from "leaflet";
 import { latLngToEnu, PUDHERI_BOMB_MAP, smoothPose } from "../data/bombMaps";
 import { DEFAULT_LAYOUT, loadSettings, saveSettings } from "../settings";
 import { drawFallbackWeapon, drawPistol, drawPistolADS, drawRifle, drawRifleScope, drawSniper, drawSniperScope, GunAnchor, WEAPON_STATS } from "../weapons";
@@ -341,32 +342,23 @@ export default function ArenaCanvas(props: Props) {
         }
         const nowTs = Date.now();
         const prev = lastGpsPush.current;
-        const isUploadedOnly =
-          (live.current.state.bomb_state?.map_mode ?? PUDHERI_BOMB_MAP.mapMode) === "uploaded_only";
-        if (isUploadedOnly) {
-          // Keep GPS accuracy informational only — never overwrite local radar plane with 8km anchor offsets.
-          setGpsStatus({ acc, weak: false, stale: false, lastOk: nowTs });
-          playerGeo.current = { lat: latitude, lng: longitude };
-        } else {
-          const anchor = live.current.state.bomb_state?.anchor ?? PUDHERI_BOMB_MAP.anchor;
-          const enu = latLngToEnu(latitude, longitude, anchor);
-          const sm = smoothPose(smoothedPos.current, {
-            east_m: enu.east_m,
-            north_m: enu.north_m,
-            x: enu.x,
-            y: enu.y,
-            accuracy_m: acc,
-          });
-          smoothedPos.current = { x: sm.x, y: sm.y };
-          playerGeo.current = { lat: latitude, lng: longitude };
-          playerPos.current = { x: sm.x, y: sm.y };
-          setGpsStatus({ acc, weak: false, stale: false, lastOk: nowTs });
-          if (sm.accepted) {
-            setSelfEnu({ x: sm.x, y: sm.y });
-          }
-          if (prev && !sm.accepted && nowTs - prev.ts < 2500) return;
+        const anchor = live.current.state.bomb_state?.anchor ?? PUDHERI_BOMB_MAP.anchor;
+        const enu = latLngToEnu(latitude, longitude, anchor);
+        const sm = smoothPose(smoothedPos.current, {
+          east_m: enu.east_m,
+          north_m: enu.north_m,
+          x: enu.x,
+          y: enu.y,
+          accuracy_m: acc,
+        });
+        smoothedPos.current = { x: sm.x, y: sm.y };
+        playerGeo.current = { lat: latitude, lng: longitude };
+        playerPos.current = { x: sm.x, y: sm.y };
+        setGpsStatus({ acc, weak: false, stale: false, lastOk: nowTs });
+        if (sm.accepted) {
+          setSelfEnu({ x: sm.x, y: sm.y });
         }
-        if (isUploadedOnly && prev && nowTs - prev.ts < 2500) return;
+        if (prev && !sm.accepted && nowTs - prev.ts < 2500) return;
         lastGpsPush.current = { lat: latitude, lng: longitude, ts: nowTs };
         const headingDeg =
           typeof heading === "number" && Number.isFinite(heading)
@@ -1301,27 +1293,28 @@ export default function ArenaCanvas(props: Props) {
   const lastHitSummary: string | null = null;
 
   const bombSpots = props.state.mode === "bomb" ? props.state.bomb_state?.spots ?? [] : [];
-  const isUploadedOnly = (props.state.bomb_state?.map_mode ?? PUDHERI_BOMB_MAP.mapMode) === "uploaded_only";
   let insideSpot: "A" | "B" | "C" | null = null;
   let nearestSpotDist: number | null = null;
+  const selfLL = playerGeo.current ? L.latLng(playerGeo.current.lat, playerGeo.current.lng) : null;
   for (const sp of bombSpots) {
-    const dist = Math.hypot(playerPos.current.x - sp.x, playerPos.current.y - sp.y);
+    const dist =
+      selfLL && typeof sp.lat === "number" && typeof sp.lng === "number"
+        ? selfLL.distanceTo(L.latLng(sp.lat, sp.lng))
+        : Math.hypot(playerPos.current.x - sp.x, playerPos.current.y - sp.y);
     if (nearestSpotDist === null || dist < nearestSpotDist) nearestSpotDist = dist;
     if (dist <= sp.radius_m) insideSpot = sp.id;
   }
-  // In uploaded_only mode, allow planting on the nearest uploaded site (A/B) when playerPos is within radar range.
-  if (isUploadedOnly && !insideSpot && bombSpots.length && nearestSpotDist !== null && nearestSpotDist <= 30) {
-    insideSpot = bombSpots[0].id;
-  }
 
   const isInsideBombSpot = () => {
-    const bs = live.current.state.bomb_state;
-    const spots = live.current.state.mode === "bomb" ? bs?.spots ?? [] : [];
-    const uploaded = (bs?.map_mode ?? PUDHERI_BOMB_MAP.mapMode) === "uploaded_only";
-    if (uploaded && spots.length) {
-      return spots.some(sp => Math.hypot(playerPos.current.x - sp.x, playerPos.current.y - sp.y) <= Math.max(sp.radius_m, 30));
-    }
-    return spots.some(sp => Math.hypot(playerPos.current.x - sp.x, playerPos.current.y - sp.y) <= sp.radius_m);
+    const spots = live.current.state.mode === "bomb" ? live.current.state.bomb_state?.spots ?? [] : [];
+    const curLL = playerGeo.current ? L.latLng(playerGeo.current.lat, playerGeo.current.lng) : null;
+    return spots.some(sp => {
+      const dist =
+        curLL && typeof sp.lat === "number" && typeof sp.lng === "number"
+          ? curLL.distanceTo(L.latLng(sp.lat, sp.lng))
+          : Math.hypot(playerPos.current.x - sp.x, playerPos.current.y - sp.y);
+      return dist <= sp.radius_m;
+    });
   };
 
   const handleBombPlant = (active: boolean) => {
@@ -1432,6 +1425,7 @@ export default function ArenaCanvas(props: Props) {
         reticleZone={reticleZone}
         playerYaw={playerYaw}
         selfEnu={selfEnu}
+        playerGeo={playerGeo.current}
         gpsStatus={gpsStatus}
         spectateTarget={spectateTarget}
         spectateCount={livingTeammates.length}
