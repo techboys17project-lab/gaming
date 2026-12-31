@@ -128,6 +128,10 @@ export default function App() {
         setStatus(m.message);
         window.setTimeout(() => setStatus(prev => (prev === m.message ? "" : prev)), 1800);
       }
+      else if (m.type === "spawn_error" && typeof m.message === "string") {
+        setStatus(m.message);
+        window.setTimeout(() => setStatus(prev => (prev === m.message ? "" : prev)), 3200);
+      }
     }, setStatus);
     net.current = n;
     return () => { n.close(); setState(null); setLastHit(null); setStatus(""); };
@@ -208,7 +212,15 @@ export default function App() {
   const send = (m: object) => net.current?.send(m);
   const me = state?.players.find(p => p.id === you);
   const playing = state && me && (state.state === "COUNTDOWN" || state.state === "PLAYING");
-  const inBombLobby = Boolean(state && me && state.state === "LOBBY" && state.mode === "bomb" && !state.bomb_state?.started);
+  const inBombLobby = Boolean(
+    state &&
+      me &&
+      state.state === "LOBBY" &&
+      state.mode === "bomb" &&
+      (!state.bomb_state?.started ||
+        state.bomb_state?.phase === "staging" ||
+        state.bomb_state?.phase === "staging_failed")
+  );
   const inArenaLobby = Boolean(state && me && state.state === "LOBBY" && (state.mode === "arena" || state.mode === "pvp") && !state.arena_started);
 
   const buyWeapon = (w: Weapon) => {

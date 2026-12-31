@@ -1,5 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PUDHERI_BOMB_MAP } from "../data/bombMaps";
+import {
+  computeCalibrationFromPins,
+  getActiveMapConfig,
+  loadMapCalibration,
+  MAP_CONFIG,
+  saveMapCalibration,
+} from "../utils/mapSync";
 import { HEX, State, Team } from "../types";
 
 interface Props {
@@ -13,7 +20,46 @@ interface Props {
 
 export default function BombLobby({ state, you, fullscreen, send, onLeave, onFullscreen }: Props) {
   const [copied, setCopied] = useState(false);
+  const [calOpen, setCalOpen] = useState(false);
+  const [calSite, setCalSite] = useState<"A" | "B">("A");
+  const [pinA, setPinA] = useState(() => ({
+    gps: { ...MAP_CONFIG.anchorGPS },
+    pixel: { ...(loadMapCalibration()?.anchorPixel ?? MAP_CONFIG.anchorPixel) },
+  }));
+  const [pinB, setPinB] = useState(() => ({
+    gps: { lat: PUDHERI_BOMB_MAP.sites[1].lat, lng: PUDHERI_BOMB_MAP.sites[1].lng },
+    pixel: { x: 804, y: 460 },
+  }));
+  const [activeCal, setActiveCal] = useState(() => getActiveMapConfig());
   const host = state.host === you;
+  const bs = state.bomb_state;
+  const isStaging = bs?.phase === "staging";
+  const isStagingFailed = bs?.phase === "staging_failed";
+  const stagingRemaining = Math.max(0, bs?.staging_remaining_s ?? 0);
+
+  // Stream live GPS pose_update while in BombLobby so players standing in their spawn turn green.
+  useEffect(() => {
+    if (!("geolocation" in navigator)) return;
+    const watchId = navigator.geolocation.watchPosition(
+      pos => {
+        const { latitude, longitude, accuracy, heading } = pos.coords;
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+        send({
+          type: "pose_update",
+          lat: latitude,
+          lng: longitude,
+          accuracy_m: typeof accuracy === "number" && Number.isFinite(accuracy) ? Math.round(accuracy * 10) / 10 : null,
+          heading_deg: typeof heading === "number" && Number.isFinite(heading) ? Math.round(heading * 10) / 10 : 0,
+          ts: Date.now(),
+        });
+      },
+      () => {
+        /* GPS denied or unavailable */
+      },
+      { enableHighAccuracy: true, maximumAge: 1000, timeout: 8000 }
+    );
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [send]);
   const attackers = state.players.filter(p => (p.team ?? "attackers") === "attackers");
   const rescuers = state.players.filter(p => p.team === "rescuers");
   const slotsOpen = state.players.length < 16;
@@ -82,7 +128,21 @@ export default function BombLobby({ state, you, fullscreen, send, onLeave, onFul
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
-                  {host && canMove && (
+                  {(isStaging || isStagingFailed) && (
+                    pl.in_spawn || pl.is_bot ? (
+                      <span
+                        title="In spawn zone"
+                        className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-black text-emerald-300"
+                      >
+                        ✓
+                      </span>
+                    ) : (
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] font-black text-amber-300">
+                        {typeof pl.dist_to_spawn_m === "number" ? `${Math.ceil(pl.dist_to_spawn_m)}m` : "NO GPS"}
+                      </span>
+                    )
+                  )}
+                  {host && canMove && !isStaging && (
                     <button
                       onClick={() => send({ type: "switch_team", target_id: pl.id, team: other })}
                       title={`Move to ${other}`}
@@ -146,6 +206,18 @@ export default function BombLobby({ state, you, fullscreen, send, onLeave, onFul
         </div>
 
         <div className="flex items-center gap-2">
+          {host && (
+            <button
+              onClick={() => setCalOpen(v => !v)}
+              className={`rounded-lg border px-2.5 py-1.5 text-[10px] font-black uppercase tracking-wider transition ${
+                calOpen
+                  ? "border-cyan-400 bg-cyan-500/20 text-cyan-200"
+                  : "border-white/20 bg-slate-900/75 text-slate-300 hover:border-cyan-400/60"
+              }`}
+            >
+              CALIBRATE MAP (A/B)
+            </button>
+          )}
           <button
             onClick={copyCode}
             className="flex items-center gap-2 rounded-lg border border-amber-400/45 bg-amber-400/15 px-3 py-1.5 text-xs font-black tracking-[0.22em] text-amber-200 hover:bg-amber-400/25"
@@ -163,11 +235,132 @@ export default function BombLobby({ state, you, fullscreen, send, onLeave, onFul
         </div>
       </header>
 
+      {/* Staging / Staging Failed banner */}
+      {isStaging && (
+        <div className="relative z-10 border-b border-amber-400/40 bg-amber-950/75 px-4 py-2 text-center backdrop-blur-md">
+          <div className="font-mono text-sm font-black uppercase tracking-[0.2em] text-amber-200 sm:text-base">
+            GET TO YOUR SPAWN — 00:{String(stagingRemaining).padStart(2, "0")}
+          </div>
+          <div className="mt-0.5 text-[10px] font-bold uppercase tracking-widest text-amber-100/80">
+            Attackers (red) &amp; Rescuers (cyan) must reach their 10m spawn zone to go live
+          </div>
+        </div>
+      )}
+      {isStagingFailed && (
+        <div className="relative z-10 border-b border-rose-500/60 bg-rose-950/85 px-4 py-2 text-center backdrop-blur-md">
+          <div className="text-sm font-black uppercase tracking-[0.18em] text-rose-100 sm:text-base">
+            MATCH CANCELLED — NOT IN SPAWN
+          </div>
+          {bs?.spawn_missing && bs.spawn_missing.length > 0 && (
+            <div className="mt-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-200/90">
+              Missing: {bs.spawn_missing.join(", ")}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Two-team columns */}
       <div className="safe relative z-10 grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto px-4 py-3 landscape:grid-cols-2 sm:grid-cols-2">
         {renderColumn("attackers", "Attackers", "#fbbf24", "border-amber-400/35", attackers)}
         {renderColumn("rescuers", "Rescuers", "#22d3ee", "border-cyan-400/35", rescuers)}
       </div>
+
+      {/* Host-only 2-point map calibration modal (re-solves metersPerPixel & mapRotationRad on-site) */}
+      {host && calOpen && (
+        <div className="fixed inset-0 z-40 grid place-items-center bg-slate-950/80 p-3 backdrop-blur-sm">
+          <div className="glass flex w-full max-w-xl flex-col gap-3 border border-cyan-400/40 bg-slate-950/95 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-black uppercase tracking-[0.2em] text-cyan-300">
+                Calibrate Map (Site A / Site B)
+              </div>
+              <button
+                onClick={() => setCalOpen(false)}
+                className="rounded border border-white/15 px-2 py-0.5 text-xs font-bold text-slate-300 hover:bg-white/10"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider">
+              <button
+                onClick={() => setCalSite("A")}
+                className={`rounded px-2.5 py-1 ${calSite === "A" ? "bg-amber-400 text-slate-950" : "bg-white/10 text-slate-300"}`}
+              >
+                Tap Pin A
+              </button>
+              <button
+                onClick={() => setCalSite("B")}
+                className={`rounded px-2.5 py-1 ${calSite === "B" ? "bg-cyan-400 text-slate-950" : "bg-white/10 text-slate-300"}`}
+              >
+                Tap Pin B
+              </button>
+              <span className="ml-auto font-mono text-slate-300">
+                {activeCal.metersPerPixel.toFixed(4)} m/px • {((activeCal.mapRotationRad * 180) / Math.PI).toFixed(1)}°
+              </span>
+            </div>
+            <div
+              className="relative aspect-[16/9] w-full cursor-crosshair overflow-hidden rounded-lg border border-white/15 bg-slate-900"
+              onPointerDown={e => {
+                const r = e.currentTarget.getBoundingClientRect();
+                const px = Math.round(((e.clientX - r.left) / r.width) * MAP_CONFIG.imageWidth);
+                const py = Math.round(((e.clientY - r.top) / r.height) * MAP_CONFIG.imageHeight);
+                const nextA = calSite === "A" ? { ...pinA, pixel: { x: px, y: py } } : pinA;
+                const nextB = calSite === "B" ? { ...pinB, pixel: { x: px, y: py } } : pinB;
+                if (calSite === "A") setPinA(nextA);
+                else setPinB(nextB);
+                const solved = computeCalibrationFromPins(nextA, nextB);
+                setActiveCal({ ...MAP_CONFIG, ...solved });
+              }}
+            >
+              <img src={PUDHERI_BOMB_MAP.imageUrl} alt="Calibration preview" className="h-full w-full object-fill opacity-90" />
+              <div
+                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-amber-300 bg-amber-400/30 px-1 text-[9px] font-black text-white"
+                style={{
+                  left: `${(pinA.pixel.x / MAP_CONFIG.imageWidth) * 100}%`,
+                  top: `${(pinA.pixel.y / MAP_CONFIG.imageHeight) * 100}%`,
+                }}
+              >
+                A
+              </div>
+              <div
+                className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-cyan-300 bg-cyan-400/30 px-1 text-[9px] font-black text-white"
+                style={{
+                  left: `${(pinB.pixel.x / MAP_CONFIG.imageWidth) * 100}%`,
+                  top: `${(pinB.pixel.y / MAP_CONFIG.imageHeight) * 100}%`,
+                }}
+              >
+                B
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                onClick={() => {
+                  saveMapCalibration(null);
+                  setActiveCal(MAP_CONFIG);
+                  setPinA({ gps: { ...MAP_CONFIG.anchorGPS }, pixel: { ...MAP_CONFIG.anchorPixel } });
+                  setPinB({
+                    gps: { lat: PUDHERI_BOMB_MAP.sites[1].lat, lng: PUDHERI_BOMB_MAP.sites[1].lng },
+                    pixel: { x: 804, y: 460 },
+                  });
+                }}
+                className="rounded-lg border border-white/20 px-3 py-1.5 text-[10px] font-black uppercase text-slate-300 hover:bg-white/10"
+              >
+                Reset
+              </button>
+              <button
+                onClick={() => {
+                  const solved = computeCalibrationFromPins(pinA, pinB);
+                  saveMapCalibration(solved);
+                  setActiveCal({ ...MAP_CONFIG, ...solved });
+                  setCalOpen(false);
+                }}
+                className="rounded-lg bg-cyan-500 px-4 py-1.5 text-[10px] font-black uppercase text-slate-950 hover:bg-cyan-400"
+              >
+                Save Calibration
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Footer actions */}
       <footer className="safe relative z-10 flex items-center justify-between gap-3 border-t border-white/10 bg-slate-950/65 px-4 py-3 backdrop-blur-md">
@@ -182,13 +375,30 @@ export default function BombLobby({ state, you, fullscreen, send, onLeave, onFul
           {state.players.length} / 16 Players • 5:00 Plant • 8s Defuse
         </div>
 
-        <button
-          disabled={!host}
-          onClick={() => send({ type: "start_bomb_match" })}
-          className="btn rounded-xl bg-gradient-to-r from-red-600 to-rose-500 px-8 py-2.5 text-sm font-black uppercase tracking-[0.16em] text-white shadow-[0_0_24px_rgba(220,38,38,0.45)] hover:brightness-110 disabled:opacity-40"
-        >
-          {host ? "Start Match" : "Waiting for Host"}
-        </button>
+        <div className="flex items-center gap-2">
+          {host && (isStaging || isStagingFailed) && (
+            <button
+              onClick={() => send({ type: "start_bomb_match", force_start_override: true })}
+              title="Indoor/remote testing override"
+              className="btn rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2.5 text-[10px] font-black uppercase tracking-wider text-amber-200 hover:bg-amber-500/25"
+            >
+              Force Start
+            </button>
+          )}
+          <button
+            disabled={!host}
+            onClick={() => send({ type: "start_bomb_match" })}
+            className="btn rounded-xl bg-gradient-to-r from-red-600 to-rose-500 px-8 py-2.5 text-sm font-black uppercase tracking-[0.16em] text-white shadow-[0_0_24px_rgba(220,38,38,0.45)] hover:brightness-110 disabled:opacity-40"
+          >
+            {!host
+              ? "Waiting for Host"
+              : isStagingFailed
+                ? "RETRY 60s"
+                : isStaging
+                  ? `STAGING ${stagingRemaining}s`
+                  : "Start Match"}
+          </button>
+        </div>
       </footer>
     </div>
   );

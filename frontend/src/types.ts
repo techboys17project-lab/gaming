@@ -3,7 +3,7 @@ export type Mode = "coop" | "pvp" | "arena" | "bomb";
 export type Team = "attackers" | "rescuers" | "team1" | "team2" | "team3" | "team4";
 export type ArenaTeam = "team1" | "team2" | "team3" | "team4";
 export type Weapon = "pistol" | "rifle" | "sniper" | "burst" | "plasma";
-export type BombPhase = "lobby" | "buy" | "live" | "round_over";
+export type BombPhase = "lobby" | "staging" | "staging_failed" | "buy" | "live" | "round_over";
 export type BombStatus = "unplanted" | "planted" | "defused" | "exploded";
 export interface BombSpot {
   id: "A" | "B" | "C";
@@ -29,6 +29,13 @@ export interface BombState {
   round_number: number;
   phase: BombPhase;
   phase_ends_at: number;
+  staging_ends_at?: number;
+  staging_remaining_s?: number;
+  spawn_radius_m?: number;
+  attacker_spawn?: { lat: number; lng: number; x: number; y: number; radius_m: number };
+  rescuer_spawn?: { lat: number; lng: number; x: number; y: number; radius_m: number };
+  spawn_ready_all?: boolean;
+  spawn_missing?: string[];
   bomb_status: BombStatus;
   plant_progress: number;
   defuse_progress: number;
@@ -70,7 +77,7 @@ export interface HitEvent {
   target_alive?: boolean;
   scores?: Record<string, number>;
 }
-export interface Player { id: string; name: string; color: Color; team?: Team; is_bot?: boolean; hp: number; alive?: boolean; killer_id?: string | null; ammo: number; score: number; coins?: number; online: boolean; reloading: boolean; shield: boolean; yaw?: number; pitch?: number; pos_x?: number; pos_y?: number; lat?: number | null; lng?: number | null; pose_updated_at?: number; latest_pose?: LatestPose | null; distance_to_anchor_m?: number | null; in_scan_lock?: boolean; in_play_zone?: boolean; ph?: number; }
+export interface Player { id: string; name: string; color: Color; team?: Team; is_bot?: boolean; hp: number; alive?: boolean; killer_id?: string | null; ammo: number; score: number; coins?: number; online: boolean; reloading: boolean; shield: boolean; yaw?: number; pitch?: number; pos_x?: number; pos_y?: number; lat?: number | null; lng?: number | null; pose_updated_at?: number; latest_pose?: LatestPose | null; distance_to_anchor_m?: number | null; in_scan_lock?: boolean; in_play_zone?: boolean; dist_to_spawn_m?: number | null; in_spawn?: boolean; ph?: number; }
 export interface Drone { id: number; yaw: number; pitch: number; hp: number; ph: number; }
 export interface State { code: string; state: "LOBBY" | "COUNTDOWN" | "PLAYING" | "RESULTS"; mode: Mode; now: number; left: number; wave: number; host: string; players: Player[]; drones: Drone[]; bomb_state?: BombState; arena_started?: boolean; team_counts?: Record<string, number>; }
 

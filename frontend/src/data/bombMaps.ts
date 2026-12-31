@@ -136,10 +136,24 @@ export function projectToRadarPx(
   };
 }
 
-const PUDHERI_ANCHOR: GeoPoint = { lat: 13.0846, lng: 79.6283 };
+import { gpsToLocalMeters, MAP_CONFIG } from "../utils/mapSync";
+export {
+  computeCalibrationFromPins,
+  getActiveMapConfig,
+  getPlayerMapPixel,
+  gpsToLocalMeters,
+  localMetersToPixel,
+  MAP_CONFIG,
+} from "../utils/mapSync";
+
+const PUDHERI_ANCHOR: GeoPoint = { ...MAP_CONFIG.anchorGPS };
 const SITE_B_LL = enuMetersToLatLng(-24, 14, PUDHERI_ANCHOR);
 const ATTACKER_SPAWN_LL = enuMetersToLatLng(10, 48, PUDHERI_ANCHOR);
 const RESCUER_SPAWN_LL = enuMetersToLatLng(-18, -2, PUDHERI_ANCHOR);
+
+export function enuFromAnchor(target: GeoPoint, anchor: GeoPoint = MAP_CONFIG.anchorGPS) {
+  return gpsToLocalMeters(target, anchor);
+}
 
 export const PUDHERI_BOMB_MAP: BombMapPack = {
   id: "pudheri_periyapalaiyathu_30m",

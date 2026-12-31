@@ -26,7 +26,12 @@ function parseBombState(raw: any): BombState | undefined {
       ? { lat: raw.anchor.lat, lng: raw.anchor.lng }
       : undefined;
   const phase =
-    raw.phase === "buy" || raw.phase === "live" || raw.phase === "round_over" || raw.phase === "lobby"
+    raw.phase === "staging" ||
+    raw.phase === "staging_failed" ||
+    raw.phase === "buy" ||
+    raw.phase === "live" ||
+    raw.phase === "round_over" ||
+    raw.phase === "lobby"
       ? raw.phase
       : "lobby";
   const last_winner: Team | null =
@@ -37,6 +42,13 @@ function parseBombState(raw: any): BombState | undefined {
     round_number: Number(raw.round_number) || 0,
     phase,
     phase_ends_at: Number(raw.phase_ends_at) || 0,
+    staging_ends_at: Number(raw.staging_ends_at) || 0,
+    staging_remaining_s: Number(raw.staging_remaining_s) || 0,
+    spawn_radius_m: Number(raw.spawn_radius_m) || 10,
+    ...(raw.attacker_spawn && typeof raw.attacker_spawn.lat === "number" ? { attacker_spawn: raw.attacker_spawn } : {}),
+    ...(raw.rescuer_spawn && typeof raw.rescuer_spawn.lat === "number" ? { rescuer_spawn: raw.rescuer_spawn } : {}),
+    spawn_ready_all: Boolean(raw.spawn_ready_all),
+    spawn_missing: Array.isArray(raw.spawn_missing) ? raw.spawn_missing.map(String) : [],
     bomb_status:
       raw.bomb_status === "planted" || raw.bomb_status === "defused" || raw.bomb_status === "exploded"
         ? raw.bomb_status
@@ -185,6 +197,11 @@ export class Net {
                   : null,
               in_scan_lock: Boolean(pl?.in_scan_lock),
               in_play_zone: Boolean(pl?.in_play_zone),
+              dist_to_spawn_m:
+                typeof pl?.dist_to_spawn_m === "number" && Number.isFinite(pl.dist_to_spawn_m)
+                  ? pl.dist_to_spawn_m
+                  : null,
+              in_spawn: Boolean(pl?.in_spawn ?? pl?.is_bot),
               ph: typeof pl?.ph === "number" ? pl.ph : 0,
             }))
           : [];

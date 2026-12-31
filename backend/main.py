@@ -10,6 +10,17 @@ DEFAULT_ANCHOR = {"lat": 13.0846, "lng": 79.6283}
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 SPOT_MIN_M, SPOT_MAX_M, SPOT_RADIUS_M, SPOT_MIN_SEP_M = 12.0, 30.0, 5.0, 14.0
 SCAN_LOCK_RADIUS_M, PRELOAD_RADIUS_M = 55.0, 150.0
+SPAWN_RADIUS_M, STAGING_SECONDS = 10.0, 60.0
+
+def pudheri_spawns(anchor: dict) -> dict:
+    lat0 = float(anchor.get("lat", DEFAULT_ANCHOR["lat"]))
+    lng0 = float(anchor.get("lng", DEFAULT_ANCHOR["lng"]))
+    atk_lat, atk_lng = meters_to_latlng(lat0, lng0, 10.0, -48.0)
+    rsc_lat, rsc_lng = meters_to_latlng(lat0, lng0, -18.0, 2.0)
+    return {
+        "attacker_spawn": {"lat": atk_lat, "lng": atk_lng, "x": 10.0, "y": -48.0, "radius_m": SPAWN_RADIUS_M},
+        "rescuer_spawn": {"lat": rsc_lat, "lng": rsc_lng, "x": -18.0, "y": 2.0, "radius_m": SPAWN_RADIUS_M},
+    }
 
 def pudheri_sites(anchor: dict) -> list[dict]:
     lat0 = float(anchor.get("lat", DEFAULT_ANCHOR["lat"]))
@@ -242,6 +253,9 @@ class Room:
         s.round_number = 0
         s.phase = "lobby"
         s.phase_ends_at = 0.0
+        s.staging_ends_at = 0.0
+        s.staging_last_tick = 0.0
+        s.spawn_missing = []
         s.bomb_status = "unplanted"
         s.plant_progress = 0.0
         s.plant_started_at = 0.0
@@ -275,7 +289,7 @@ class Room:
         s.round_wins.setdefault("rescuers", 0)
         if getattr(s, "bomb_status", None) not in ("unplanted", "planted", "defused", "exploded"):
             s.bomb_status = "unplanted"
-        if getattr(s, "phase", None) not in ("lobby", "buy", "live", "round_over"):
+        if getattr(s, "phase", None) not in ("lobby", "staging", "staging_failed", "buy", "live", "round_over"):
             s.phase = "lobby"
         s.round_number = int(getattr(s, "round_number", 0) or 0)
         s.carrier_id = getattr(s, "carrier_id", None) or None
@@ -300,14 +314,47 @@ class Room:
         dist = haversine_m(p.pose_lat, p.pose_lng, s.anchor["lat"], s.anchor["lng"])
         return round(dist, 2), dist <= SCAN_LOCK_RADIUS_M, dist <= float(getattr(s, "radius_meters", 30) or 30)
 
+    def _player_spawn_metrics(s, p) -> tuple[float | None, bool]:
+        if p.is_bot:
+            return 0.0, True
+        if p.pose_lat is None or p.pose_lng is None:
+            return None, False
+        spawns = pudheri_spawns(s.anchor)
+        target = spawns["attacker_spawn"] if p.team == "attackers" else spawns["rescuer_spawn"]
+        dist = haversine_m(p.pose_lat, p.pose_lng, target["lat"], target["lng"])
+        return round(dist, 1), dist <= SPAWN_RADIUS_M
+
+    def _spawn_ready_summary(s) -> tuple[bool, list[str]]:
+        active = [pl for pl in s.players.values() if pl.ws or pl.is_bot]
+        if not active:
+            return False, []
+        missing = []
+        for pl in active:
+            _dist, ok = s._player_spawn_metrics(pl)
+            if not ok:
+                missing.append(pl.name)
+        return len(missing) == 0, missing
+
     def bomb_state(s):
         s._ensure_bomb_defaults()
+        now = time.time()
+        spawns = pudheri_spawns(s.anchor)
+        ready_all, missing = s._spawn_ready_summary()
+        staging_ends = float(getattr(s, "staging_ends_at", 0.0) or 0.0)
+        staging_rem = max(0, math.ceil(staging_ends - now)) if s.phase == "staging" and staging_ends > 0 else 0
         return {
             "started": bool(getattr(s, "started", False)),
             "map_id": getattr(s, "map_id", PUDHERI_MAP_ID),
             "round_number": s.round_number,
             "phase": s.phase,
             "phase_ends_at": float(getattr(s, "phase_ends_at", 0.0) or 0.0),
+            "staging_ends_at": staging_ends,
+            "staging_remaining_s": staging_rem,
+            "spawn_radius_m": SPAWN_RADIUS_M,
+            "attacker_spawn": spawns["attacker_spawn"],
+            "rescuer_spawn": spawns["rescuer_spawn"],
+            "spawn_ready_all": ready_all,
+            "spawn_missing": missing,
             "bomb_status": s.bomb_status,
             "plant_progress": round(float(getattr(s, "plant_progress", 0.0) or 0.0), 3),
             "defuse_progress": round(float(getattr(s, "defuse_progress", 0.0) or 0.0), 3),
@@ -333,6 +380,7 @@ class Room:
         players_payload = []
         for p in s.players.values():
             dist_m, in_scan, in_play = s._player_zone_metrics(p)
+            spawn_dist_m, in_spawn = s._player_spawn_metrics(p)
             players_payload.append({
                 "id": p.pub, "name": p.name, "color": p.color, "team": p.team, "is_bot": p.is_bot,
                 "hp": p.hp, "alive": p.alive, "killer_id": p.killer_id, "ammo": p.ammo, "score": p.score, "coins": p.coins,
@@ -344,6 +392,8 @@ class Room:
                 "distance_to_anchor_m": dist_m,
                 "in_scan_lock": in_scan,
                 "in_play_zone": in_play,
+                "dist_to_spawn_m": spawn_dist_m,
+                "in_spawn": in_spawn,
                 "ph": p.ph,
             })
         snap = {"type": "state", "code": s.code, "state": s.state, "mode": s.mode, "now": now,
@@ -445,7 +495,7 @@ class Room:
         s.state, s.ends, s.wave, s.drones = "COUNTDOWN", time.time() + 3, 0, []
         s.dirty = True
 
-    def start_bomb_match(s, duration=None):
+    def start_bomb_match(s, duration=None, force_start_override=False):
         if duration is not None:
             s.duration = min(600, max(30, int(duration)))
         s.mode = "bomb"
@@ -459,8 +509,17 @@ class Room:
             p.yaw = round(((i / count) * 360.0 + 180.0) % 360.0 - 180.0, 1)
             p.pitch = round(random.uniform(-4, 6), 1)
         s.reset_bomb()
-        s.started = True
-        s.state, s.ends, s.wave, s.drones = "COUNTDOWN", time.time() + 3, 0, []
+        now = time.time()
+        if force_start_override:
+            s.started = True
+            s.phase = "buy"
+            s.state, s.ends, s.wave, s.drones = "COUNTDOWN", now + 3, 0, []
+        else:
+            s.started = False
+            s.phase = "staging"
+            s.staging_ends_at = now + STAGING_SECONDS
+            s.staging_last_tick = now
+            s.state, s.ends, s.wave, s.drones = "LOBBY", 0.0, 0, []
         s.dirty = True
 
     async def _upgrade_spots_from_overpass(s, anchor: dict, round_num: int):
@@ -561,6 +620,28 @@ class Room:
         now = time.time()
         dt = max(0.0, min(0.5, now - s.last_tick))
         s.last_tick = now
+        if s.mode == "bomb" and s.state == "LOBBY" and s.phase == "staging":
+            ready_all, missing = s._spawn_ready_summary()
+            if ready_all:
+                s.started = True
+                s.phase = "buy"
+                s.staging_ends_at = 0.0
+                s.state, s.ends, s.wave, s.drones, s.dirty = "COUNTDOWN", now + 3, 0, [], True
+            elif now >= float(getattr(s, "staging_ends_at", 0.0) or 0.0):
+                s.started = False
+                s.phase = "staging_failed"
+                s.spawn_missing = missing
+                s.staging_ends_at = 0.0
+                s.dirty = True
+                err_msg = {
+                    "type": "spawn_error",
+                    "message": f"Not in spawn: {', '.join(missing)}" if missing else "Players not in spawn",
+                    "missing": missing,
+                }
+                await asyncio.gather(*(s.send(pl, err_msg) for pl in s.online()))
+            elif now - float(getattr(s, "staging_last_tick", 0.0) or 0.0) >= 1.0:
+                s.staging_last_tick = now
+                s.dirty = True
         if s.state == "COUNTDOWN" and now >= s.ends:
             s.state, s.ends, s.dirty = "PLAYING", now + s.duration, True
             if s.mode == "coop": s.spawn_wave()
@@ -732,7 +813,9 @@ class Room:
         s.start_arena_match(m.get("duration", s.duration))
 
     async def _handle_start_bomb_match(s, pid, _p, m):
-        if pid != s.host or s.state != "LOBBY" or s.mode != "bomb" or s.started:
+        if pid != s.host or s.state != "LOBBY" or s.mode != "bomb":
+            return
+        if s.started and s.phase not in ("lobby", "staging_failed"):
             return
         anc = m.get("anchor")
         if isinstance(anc, dict):
@@ -741,7 +824,7 @@ class Room:
                     and math.isfinite(lat) and math.isfinite(lng)
                     and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
                 s.anchor = {"lat": round(float(lat), 7), "lng": round(float(lng), 7)}
-        s.start_bomb_match(m.get("duration", s.duration))
+        s.start_bomb_match(m.get("duration", s.duration), force_start_override=bool(m.get("force_start_override")))
 
     async def _handle_bomb_plant(s, pid, p, m, active: bool, now: float):
         if s.mode != "bomb":
