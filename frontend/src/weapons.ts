@@ -56,7 +56,7 @@ export const WEAPON_STATS: Record<Weapon, WeaponSpec> = {
     headScore: -35,
     bodyDamage: 24,
     headDamage: 48,
-    imageUrl: "/weapons/rifle-normal.jpg",
+    imageUrl: "/weapons/rifle-normal.png",
     adsImageUrl: "/weapons/rifle-scope.jpg",
     fireSoundUrl: "/sfx/rifle-fire.mp3",
     reloadSoundUrl: "/sfx/rifle-reload.mp3",
@@ -160,7 +160,7 @@ function drawCoverImage(
   g.drawImage(img, (w - dw) / 2 + ox, (h - dh) / 2 + oy, dw, dh);
 }
 
-// Draws the Rifle normal viewmodel image with recoil kick and sway.
+// Draws the Rifle normal transparent PNG viewmodel with recoil kick and sway.
 export function drawRifle(
   g: CanvasRenderingContext2D,
   w: number,
@@ -171,11 +171,24 @@ export function drawRifle(
 ): GunAnchor {
   const img = imgCache.rifle;
   if (img && img.complete && img.naturalWidth > 0) {
+    const iw = img.naturalWidth;
+    const ih = img.naturalHeight;
+    const scale = Math.max(w / iw, h / ih) * (1.0 + kick * 0.025);
+    const dw = iw * scale;
+    const dh = ih * scale;
+    const dx = (w - dw) / 2 + swayX * 0.55;
+    const dy = h - dh + swayY * 0.45 + kick * 12;
     g.save();
-    g.globalAlpha = 0.94;
-    drawCoverImage(g, img, w, h, swayX * 0.45, swayY * 0.45 + kick * 10, 1.04 + kick * 0.025);
+    g.shadowColor = "rgba(0,0,0,0.45)";
+    g.shadowBlur = 16;
+    g.drawImage(img, dx, dy, dw, dh);
     g.restore();
-    return { mx: w * 0.31 + swayX * 0.4, my: h * 0.37 + swayY * 0.4, sx: w * 0.56, sy: h * 0.57 };
+    return {
+      mx: dx + dw * 0.345,
+      my: dy + dh * 0.47,
+      sx: dx + dw * 0.62,
+      sy: dy + dh * 0.58,
+    };
   }
   return drawFallbackWeapon(g, w, h, "burst", kick, 0, swayX, swayY);
 }
