@@ -126,11 +126,18 @@ export default function BombRadarCanvas({
       ctx.translate(-half, -half);
     }
 
-    // Fixed North-up /assets/pudheri-bomb-map.png zoomed to viewRadiusM
+    // Fixed North-up /assets/pudheri-bomb-map.png zoomed to viewRadiusM (tactical grid fallback if blocked)
     if (mapImg.complete && mapImg.naturalWidth > 0) {
       ctx.globalAlpha = 0.88;
       ctx.drawImage(mapImg, sx0, sy0, sSize, sSize, half - drawR, half - drawR, drawR * 2, drawR * 2);
       ctx.globalAlpha = 1;
+    } else {
+      ctx.strokeStyle = "rgba(34,211,238,0.12)";
+      ctx.lineWidth = 0.7;
+      for (let g = 18; g < size; g += 18) {
+        ctx.beginPath(); ctx.moveTo(g, 0); ctx.lineTo(g, size); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(size, g); ctx.stroke();
+      }
     }
 
     ctx.fillStyle = "rgba(2,6,23,0.18)";
@@ -284,7 +291,13 @@ export default function BombRadarCanvas({
   }, [bs, me, players, myTeam, selfEnu, radarYaw, spectating, spectateTarget, headingUp, sectorMode, outOfPlayZone, isWeakGps, isStaleGps]);
 
   return (
-    <div className="pointer-events-auto fixed left-3 top-[66px] z-20 flex flex-col items-center gap-1">
+    <div
+      className="pointer-events-auto fixed z-20 flex flex-col items-center gap-1"
+      style={{
+        left: "max(0.75rem, env(safe-area-inset-left))",
+        top: "max(66px, calc(env(safe-area-inset-top) + 54px))",
+      }}
+    >
       <button
         type="button"
         onPointerDown={e => {

@@ -372,8 +372,13 @@ export default function ArenaCanvas(props: Props) {
           ts: nowTs,
         });
       },
-      () => {
-        setGpsStatus(prev => ({ ...prev, stale: true }));
+      err => {
+        // Explicit fallback when Brave Shields or Safari blocks location permission.
+        setGpsStatus(prev => ({
+          ...prev,
+          stale: true,
+          weak: err?.code === 1 ? true : prev.weak,
+        }));
       },
       { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
     );

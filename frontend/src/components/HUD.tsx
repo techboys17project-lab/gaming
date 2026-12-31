@@ -454,7 +454,10 @@ export default function HUD(p: Props) {
 
       {/* Bomb Mode: Carrier outside A/B prompt (PLANT button hidden until inside a spot) */}
       {!editing && isCarrier && bs?.phase === "live" && !p.insideSpot && (
-        <div className="pointer-events-none absolute bottom-32 left-1/2 -translate-x-1/2 whitespace-nowrap text-xs font-bold tracking-wide text-amber-200 [text-shadow:0_2px_8px_rgba(0,0,0,0.9)]">
+        <div
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-xs font-bold tracking-wide text-amber-200 [text-shadow:0_2px_8px_rgba(0,0,0,0.9)]"
+          style={{ bottom: "max(8rem, calc(env(safe-area-inset-bottom) + 7rem))" }}
+        >
           Move to A/B to plant{p.nearestSpotDist !== null ? ` • ${Math.ceil(p.nearestSpotDist)}m` : ""}
         </div>
       )}
@@ -462,6 +465,7 @@ export default function HUD(p: Props) {
       {/* Bomb Mode: Single thumb-friendly PLANT / DEFUSE hold button (hidden when holdingBomb since circular right-side PLANT replaces FIRE) */}
       {!editing && ((!holdingBomb && canPlant) || canDefuse) && bs && (
         <button
+          style={{ bottom: "max(7rem, calc(env(safe-area-inset-bottom) + 6rem))" }}
           onPointerDown={e => {
             e.preventDefault();
             e.stopPropagation();
@@ -478,7 +482,11 @@ export default function HUD(p: Props) {
             if (canPlant) p.onBombPlant(false);
             else p.onBombDefuse(false);
           }}
-          className={`tac-btn pointer-events-auto absolute bottom-28 left-1/2 h-14 min-w-[144px] -translate-x-1/2 overflow-hidden rounded-full border-2 px-5 text-xs font-black uppercase tracking-[0.2em] ${
+          onPointerLeave={() => {
+            if (canPlant) p.onBombPlant(false);
+            else p.onBombDefuse(false);
+          }}
+          className={`tac-btn pointer-events-auto absolute left-1/2 h-14 min-w-[144px] -translate-x-1/2 overflow-hidden rounded-full border-2 px-5 text-xs font-black uppercase tracking-[0.2em] ${
             canPlant
               ? "border-amber-400 bg-amber-950/75 text-amber-200 shadow-[0_0_24px_rgba(251,191,36,0.35)]"
               : "border-cyan-400 bg-cyan-950/75 text-cyan-200 shadow-[0_0_24px_rgba(34,211,238,0.35)]"
