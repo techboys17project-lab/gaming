@@ -58,6 +58,65 @@ export function enuMetersToLatLng(east_m: number, north_m: number, anchor: GeoPo
   };
 }
 
+export function latLngToEnu(
+  lat: number,
+  lng: number,
+  anchor: GeoPoint
+): { east_m: number; north_m: number; x: number; y: number; distance_m: number } {
+  return latLngToEnuMeters(lat, lng, anchor);
+}
+
+export interface RawGpsPose {
+  east_m: number;
+  north_m: number;
+  x: number;
+  y: number;
+  accuracy_m: number | null;
+}
+
+/**
+ * Smooths raw ENU GPS fixes with accuracy gating, deadband jitter filter, and EMA.
+ * - Ignores wildly inaccurate fixes (> maxAccuracyM) once a valid pose exists.
+ * - Applies deadband (< deadbandM) so stationary GPS drift does not wiggle the marker.
+ * - Blends valid moves via exponential moving average (alpha).
+ */
+export function smoothPose(
+  prev: { x: number; y: number } | null,
+  next: RawGpsPose,
+  opts: { maxAccuracyM?: number; deadbandM?: number; alpha?: number } = {}
+): { x: number; y: number; accepted: boolean } {
+  const maxAccuracyM = opts.maxAccuracyM ?? 35;
+  const deadbandM = opts.deadbandM ?? 1.0;
+  const alpha = opts.alpha ?? 0.35;
+  if (!prev) {
+    return { x: next.x, y: next.y, accepted: true };
+  }
+  if (typeof next.accuracy_m === "number" && Number.isFinite(next.accuracy_m) && next.accuracy_m > maxAccuracyM) {
+    return { x: prev.x, y: prev.y, accepted: false };
+  }
+  const dist = Math.hypot(next.x - prev.x, next.y - prev.y);
+  if (dist < deadbandM) {
+    return { x: prev.x, y: prev.y, accepted: false };
+  }
+  const dynAlpha =
+    typeof next.accuracy_m === "number" && next.accuracy_m > 12 ? Math.min(alpha, 0.2) : alpha;
+  return {
+    x: prev.x + (next.x - prev.x) * dynAlpha,
+    y: prev.y + (next.y - prev.y) * dynAlpha,
+    accepted: true,
+  };
+}
+
+export function enuToRadarPx(
+  x_m: number,
+  y_m: number,
+  preloadRadiusM: number,
+  halfPx: number,
+  drawRadiusPx: number
+): { px: number; py: number; clamped: boolean } {
+  return projectToRadarPx(x_m, y_m, preloadRadiusM, halfPx, drawRadiusPx);
+}
+
 export function projectToRadarPx(
   x_m: number,
   y_m: number,

@@ -5,7 +5,7 @@ import ArmoryModal from "./ArmoryModal";
 import { ArmoryState } from "../armory";
 import { startCamera, stopCamera, wake, unwake } from "../camera";
 import { sfx } from "../audio";
-import { latLngToEnuMeters, PUDHERI_BOMB_MAP } from "../data/bombMaps";
+import { latLngToEnu, PUDHERI_BOMB_MAP, smoothPose } from "../data/bombMaps";
 import { DEFAULT_LAYOUT, loadSettings, saveSettings } from "../settings";
 import { drawFallbackWeapon, drawPistol, drawPistolADS, drawRifle, drawRifleScope, drawSniper, drawSniperScope, GunAnchor, WEAPON_STATS } from "../weapons";
 import { BtnPos, Color, ControlId, HEX, HitEvent, HitZone, HudSettings, Player, State, Weapon } from "../types";
@@ -308,10 +308,12 @@ export default function ArenaCanvas(props: Props) {
   const seenHitId = useRef("");
   const shotSeqRef = useRef(0);
   const lastGpsPush = useRef<{ lat: number; lng: number; ts: number } | null>(null);
+  const smoothedPos = useRef<{ x: number; y: number } | null>(null);
+  const [selfEnu, setSelfEnu] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   useEffect(() => { fx.current.ammo = props.me.ammo; }, [props.me]);
   useEffect(() => { saveSettings(settings); }, [settings]);
 
-  // Real-time high-accuracy GPS watchPosition stream (deduped by distance/time) -> pose_update.
+  // Real-time high-accuracy GPS watchPosition stream (smoothed via accuracy + deadband + EMA) -> pose_update.
   useEffect(() => {
     if (props.state.mode !== "bomb" && props.state.mode !== "arena" && props.state.mode !== "pvp") return;
     if (!("geolocation" in navigator)) return;
@@ -322,14 +324,23 @@ export default function ArenaCanvas(props: Props) {
         const nowTs = Date.now();
         const prev = lastGpsPush.current;
         const anchor = live.current.state.bomb_state?.anchor ?? PUDHERI_BOMB_MAP.anchor;
-        if (prev) {
-          const moved = latLngToEnuMeters(latitude, longitude, { lat: prev.lat, lng: prev.lng }).distance_m;
-          if (moved < 1.2 && nowTs - prev.ts < 2000) return;
-        }
-        lastGpsPush.current = { lat: latitude, lng: longitude, ts: nowTs };
+        const enu = latLngToEnu(latitude, longitude, anchor);
+        const acc = typeof accuracy === "number" && Number.isFinite(accuracy) ? Math.round(accuracy * 10) / 10 : null;
+        const sm = smoothPose(smoothedPos.current, {
+          east_m: enu.east_m,
+          north_m: enu.north_m,
+          x: enu.x,
+          y: enu.y,
+          accuracy_m: acc,
+        });
+        smoothedPos.current = { x: sm.x, y: sm.y };
         playerGeo.current = { lat: latitude, lng: longitude };
-        const enu = latLngToEnuMeters(latitude, longitude, anchor);
-        playerPos.current = { x: enu.x, y: enu.y };
+        playerPos.current = { x: sm.x, y: sm.y };
+        if (sm.accepted) {
+          setSelfEnu({ x: sm.x, y: sm.y });
+        }
+        if (prev && !sm.accepted && nowTs - prev.ts < 2500) return;
+        lastGpsPush.current = { lat: latitude, lng: longitude, ts: nowTs };
         const headingDeg =
           typeof heading === "number" && Number.isFinite(heading)
             ? heading
@@ -338,7 +349,7 @@ export default function ArenaCanvas(props: Props) {
           type: "pose_update",
           lat: latitude,
           lng: longitude,
-          accuracy_m: typeof accuracy === "number" && Number.isFinite(accuracy) ? Math.round(accuracy * 10) / 10 : null,
+          accuracy_m: acc,
           heading_deg: headingDeg,
           ts: nowTs,
         });
@@ -1363,6 +1374,7 @@ export default function ArenaCanvas(props: Props) {
         targetCount={fallbackCandidates.length}
         reticleZone={reticleZone}
         playerYaw={playerYaw}
+        selfEnu={selfEnu}
         spectateTarget={spectateTarget}
         spectateCount={livingTeammates.length}
         insideSpot={insideSpot}
