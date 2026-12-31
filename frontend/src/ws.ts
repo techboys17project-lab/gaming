@@ -185,6 +185,12 @@ export class Net {
               pos_y: typeof pl?.pos_y === "number" && Number.isFinite(pl.pos_y) ? pl.pos_y : 0,
               lat: typeof pl?.lat === "number" && Number.isFinite(pl.lat) ? pl.lat : null,
               lng: typeof pl?.lng === "number" && Number.isFinite(pl.lng) ? pl.lng : null,
+              accuracy_m:
+                typeof pl?.accuracy_m === "number" && Number.isFinite(pl.accuracy_m)
+                  ? pl.accuracy_m
+                  : typeof pl?.latest_pose?.accuracy_m === "number"
+                    ? pl.latest_pose.accuracy_m
+                    : null,
               pose_updated_at: typeof pl?.pose_updated_at === "number" ? pl.pose_updated_at : 0,
               latest_pose:
                 pl?.latest_pose &&
@@ -192,6 +198,7 @@ export class Net {
                 typeof pl.latest_pose.lng === "number"
                   ? pl.latest_pose
                   : null,
+              gps_stale: Boolean(pl?.gps_stale),
               distance_to_anchor_m:
                 typeof pl?.distance_to_anchor_m === "number" && Number.isFinite(pl.distance_to_anchor_m)
                   ? pl.distance_to_anchor_m
@@ -327,6 +334,9 @@ export class Net {
     heading_deg: number;
     ts: number;
   }) {
+    if (!Number.isFinite(payload.lat) || !Number.isFinite(payload.lng)) return;
+    if (Math.abs(payload.lat) > 90 || Math.abs(payload.lng) > 180) return;
+    if (typeof payload.accuracy_m === "number" && Number.isFinite(payload.accuracy_m) && payload.accuracy_m > 35) return;
     this.send({ type: "pose_update", ...payload });
   }
 

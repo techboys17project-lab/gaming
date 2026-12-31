@@ -310,22 +310,39 @@ export default function ArenaCanvas(props: Props) {
   const lastGpsPush = useRef<{ lat: number; lng: number; ts: number } | null>(null);
   const smoothedPos = useRef<{ x: number; y: number } | null>(null);
   const [selfEnu, setSelfEnu] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [gpsStatus, setGpsStatus] = useState<{ acc: number | null; weak: boolean; stale: boolean; lastOk: number }>({
+    acc: null,
+    weak: false,
+    stale: true,
+    lastOk: 0,
+  });
   useEffect(() => { fx.current.ammo = props.me.ammo; }, [props.me]);
   useEffect(() => { saveSettings(settings); }, [settings]);
 
-  // Real-time high-accuracy GPS watchPosition stream (smoothed via accuracy + deadband + EMA) -> pose_update.
+  // Real-time high-accuracy GPS watchPosition stream (rejects coarse >35m fixes, marks stale after 10s).
   useEffect(() => {
     if (props.state.mode !== "bomb" && props.state.mode !== "arena" && props.state.mode !== "pvp") return;
     if (!("geolocation" in navigator)) return;
+    const staleTimer = window.setInterval(() => {
+      setGpsStatus(prev => {
+        const stale = !prev.lastOk || Date.now() - prev.lastOk > 10000;
+        return prev.stale === stale ? prev : { ...prev, stale };
+      });
+    }, 2000);
     const watchId = navigator.geolocation.watchPosition(
       pos => {
         const { latitude, longitude, accuracy, heading } = pos.coords;
         if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+        if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return;
+        const acc = typeof accuracy === "number" && Number.isFinite(accuracy) ? Math.round(accuracy * 10) / 10 : null;
+        if (acc !== null && acc > 35) {
+          setGpsStatus(prev => ({ ...prev, acc, weak: true }));
+          return;
+        }
         const nowTs = Date.now();
         const prev = lastGpsPush.current;
         const anchor = live.current.state.bomb_state?.anchor ?? PUDHERI_BOMB_MAP.anchor;
         const enu = latLngToEnu(latitude, longitude, anchor);
-        const acc = typeof accuracy === "number" && Number.isFinite(accuracy) ? Math.round(accuracy * 10) / 10 : null;
         const sm = smoothPose(smoothedPos.current, {
           east_m: enu.east_m,
           north_m: enu.north_m,
@@ -336,6 +353,7 @@ export default function ArenaCanvas(props: Props) {
         smoothedPos.current = { x: sm.x, y: sm.y };
         playerGeo.current = { lat: latitude, lng: longitude };
         playerPos.current = { x: sm.x, y: sm.y };
+        setGpsStatus({ acc, weak: false, stale: false, lastOk: nowTs });
         if (sm.accepted) {
           setSelfEnu({ x: sm.x, y: sm.y });
         }
@@ -355,11 +373,14 @@ export default function ArenaCanvas(props: Props) {
         });
       },
       () => {
-        /* GPS denied or unavailable; server retains last known pose/anchor */
+        setGpsStatus(prev => ({ ...prev, stale: true }));
       },
-      { enableHighAccuracy: true, maximumAge: 1000, timeout: 8000 }
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
     );
-    return () => navigator.geolocation.clearWatch(watchId);
+    return () => {
+      window.clearInterval(staleTimer);
+      navigator.geolocation.clearWatch(watchId);
+    };
   }, [props.state.mode]);
 
   // Initialize solo Robots & Zombies wave when entering Single-Player mode.
@@ -1387,6 +1408,7 @@ export default function ArenaCanvas(props: Props) {
         reticleZone={reticleZone}
         playerYaw={playerYaw}
         selfEnu={selfEnu}
+        gpsStatus={gpsStatus}
         spectateTarget={spectateTarget}
         spectateCount={livingTeammates.length}
         insideSpot={insideSpot}

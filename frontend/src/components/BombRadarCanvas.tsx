@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PUDHERI_BOMB_MAP } from "../data/bombMaps";
 import { BombState, Player, Team } from "../types";
 import {
@@ -13,6 +13,7 @@ interface Props {
   players: Player[];
   myTeam: Team;
   selfEnu?: { x: number; y: number };
+  gpsStatus?: { acc: number | null; weak: boolean; stale: boolean };
   radarYaw: number;
   spectating: boolean;
   spectateTarget: Player | null;
@@ -31,6 +32,7 @@ export default function BombRadarCanvas({
   players,
   myTeam,
   selfEnu,
+  gpsStatus,
   radarYaw,
   spectating,
   spectateTarget,
@@ -38,8 +40,13 @@ export default function BombRadarCanvas({
   onToggleHeading,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const size = 112;
-  const outOfPlayZone = me.in_play_zone === false;
+  const [sectorMode, setSectorMode] = useState(false); // false = zoomed 30m TACTICAL default, true = 150m SECTOR overview
+  const size = 114;
+  const isWeakGps = Boolean(gpsStatus?.weak || (typeof me.accuracy_m === "number" && me.accuracy_m > 35));
+  const isStaleGps = Boolean(gpsStatus?.stale || me.gps_stale);
+  const accDisplay = gpsStatus?.acc ?? me.accuracy_m ?? null;
+  const distDisplay = typeof me.distance_to_anchor_m === "number" ? me.distance_to_anchor_m : null;
+  const outOfPlayZone = !isWeakGps && !isStaleGps && me.in_play_zone === false;
 
   useEffect(() => {
     const c = canvasRef.current;
@@ -59,10 +66,11 @@ export default function BombRadarCanvas({
     const radiusM = bs.radius_meters || cfg.radius_meters;
     const scanLockM = bs.scan_lock_radius_m || cfg.scan_lock_radius_m;
     const preloadM = bs.preload_radius_m || cfg.preload_radius_m;
+    // Default zoomed tactical view frames the 55m operational zone (30m play area prominent); toggle expands to 150m.
+    const viewRadiusM = sectorMode ? preloadM : Math.max(radiusM, scanLockM);
 
-    // Fit the 150m preload circle around Site A inside the circular radar viewport.
     const mapPxPerMeter = 1 / Math.max(1e-6, cfg.metersPerPixel);
-    const cropHalfSrc = preloadM * mapPxPerMeter;
+    const cropHalfSrc = viewRadiusM * mapPxPerMeter;
     const sx0 = cfg.anchorPixel.x - cropHalfSrc;
     const sy0 = cfg.anchorPixel.y - cropHalfSrc;
     const sSize = cropHalfSrc * 2;
@@ -93,9 +101,8 @@ export default function BombRadarCanvas({
       ctx.closePath();
       ctx.fillStyle = fillAlpha;
       ctx.fill();
-      // Small directional pointer tip
       ctx.beginPath();
-      ctx.arc(x, y, 2.7, 0, Math.PI * 2);
+      ctx.arc(x, y, 2.9, 0, Math.PI * 2);
       ctx.fillStyle = color;
       ctx.strokeStyle = "rgba(2,6,23,0.9)";
       ctx.lineWidth = 0.9;
@@ -104,17 +111,14 @@ export default function BombRadarCanvas({
       ctx.restore();
     };
 
-    // Clip to radar circle
     ctx.save();
     ctx.beginPath();
     ctx.arc(half, half, drawR, 0, Math.PI * 2);
     ctx.clip();
 
-    // Base dark backing
     ctx.fillStyle = "#07111e";
     ctx.fillRect(0, 0, size, size);
 
-    // Optional heading-up rotation around center
     ctx.save();
     if (headingUp) {
       ctx.translate(half, half);
@@ -122,42 +126,43 @@ export default function BombRadarCanvas({
       ctx.translate(-half, -half);
     }
 
-    // Fixed North-up reference map rendered via ctx.drawImage(...)
+    // Fixed North-up /assets/pudheri-bomb-map.png zoomed to viewRadiusM
     if (mapImg.complete && mapImg.naturalWidth > 0) {
-      ctx.globalAlpha = 0.85;
+      ctx.globalAlpha = 0.88;
       ctx.drawImage(mapImg, sx0, sy0, sSize, sSize, half - drawR, half - drawR, drawR * 2, drawR * 2);
       ctx.globalAlpha = 1;
     }
 
-    // Subtle dark vignette for marker legibility
-    ctx.fillStyle = "rgba(2,6,23,0.2)";
+    ctx.fillStyle = "rgba(2,6,23,0.18)";
     ctx.fillRect(0, 0, size, size);
 
-    // 150m preload, 55m scan lock, and 30m playable radius rings anchored at Site A
+    // 150m preload (sector view), 55m scan lock, and 30m playable radius rings anchored at Site A
     const anchorPx = toRadar(0, 0);
-    ctx.setLineDash([2, 2]);
-    ctx.strokeStyle = "rgba(148,163,184,0.48)";
-    ctx.lineWidth = 0.9;
-    ctx.beginPath();
-    ctx.arc(anchorPx.x, anchorPx.y, drawR - 0.5, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    if (sectorMode) {
+      ctx.setLineDash([2, 2]);
+      ctx.strokeStyle = "rgba(148,163,184,0.48)";
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.arc(anchorPx.x, anchorPx.y, drawR - 0.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
 
-    ctx.strokeStyle = "rgba(56,189,248,0.7)";
+    ctx.strokeStyle = "rgba(56,189,248,0.72)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.arc(anchorPx.x, anchorPx.y, (scanLockM / preloadM) * drawR, 0, Math.PI * 2);
+    ctx.arc(anchorPx.x, anchorPx.y, (scanLockM / viewRadiusM) * drawR, 0, Math.PI * 2);
     ctx.stroke();
 
     ctx.strokeStyle = outOfPlayZone ? "#f43f5e" : "#fbbf24";
-    ctx.lineWidth = 1.25;
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.arc(anchorPx.x, anchorPx.y, (radiusM / preloadM) * drawR, 0, Math.PI * 2);
+    ctx.arc(anchorPx.x, anchorPx.y, (radiusM / viewRadiusM) * drawR, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Attacker & Rescuer squad 10m spawn circles + markers via getPlayerMapPixel()
+    // Attacker & Rescuer 10m spawn circles via getPlayerMapPixel()
     const spawnRadiusM = bs.spawn_radius_m || 10;
-    const spawnCirclePx = (spawnRadiusM / preloadM) * drawR;
+    const spawnCirclePx = (spawnRadiusM / viewRadiusM) * drawR;
     const atkGeo = bs.attacker_spawn ?? PUDHERI_BOMB_MAP.spawns.attackers;
     const rscGeo = bs.rescuer_spawn ?? PUDHERI_BOMB_MAP.spawns.rescuers;
     const atkSpawn = getPlayerMapPixel(atkGeo, { config: cfg });
@@ -166,7 +171,6 @@ export default function BombRadarCanvas({
       const sx = half - drawR + (pImg.x - sx0) * scaleToCanvas;
       const sy = half - drawR + (pImg.y - sy0) * scaleToCanvas;
       ctx.save();
-      // 10m spawn zone circle
       ctx.beginPath();
       ctx.arc(sx, sy, Math.max(4, spawnCirclePx), 0, Math.PI * 2);
       ctx.fillStyle = fill;
@@ -174,7 +178,6 @@ export default function BombRadarCanvas({
       ctx.lineWidth = 1.1;
       ctx.fill();
       ctx.stroke();
-      // Center square + label
       ctx.fillStyle = color;
       ctx.strokeStyle = "rgba(2,6,23,0.9)";
       ctx.lineWidth = 0.8;
@@ -189,7 +192,7 @@ export default function BombRadarCanvas({
     drawSpawn(atkSpawn, "#f43f5e", "rgba(244,63,94,0.18)", "ATK");
     drawSpawn(rscSpawn, "#22d3ee", "rgba(34,211,238,0.18)", "RSC");
 
-    // Bomb Sites A & B projected via GPS -> pixel pipeline
+    // Bomb Sites A & B anchored to their exact roads on the map
     const sites = bs.spots.length ? bs.spots : PUDHERI_BOMB_MAP.sites;
     for (const sp of sites) {
       const pImg =
@@ -200,18 +203,19 @@ export default function BombRadarCanvas({
       const sy = half - drawR + (pImg.y - sy0) * scaleToCanvas;
       const armed = bs.bomb_status === "planted" && bs.planted_spot === sp.id;
       ctx.save();
-      ctx.fillStyle = armed ? "rgba(244,63,94,0.45)" : "rgba(2,6,23,0.8)";
+      ctx.fillStyle = armed ? "rgba(244,63,94,0.45)" : "rgba(2,6,23,0.82)";
       ctx.strokeStyle = armed ? "#f43f5e" : "#fbbf24";
-      ctx.lineWidth = 1.3;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(sx, sy, 5.8, 0, Math.PI * 2);
+      ctx.arc(sx, sy, sectorMode ? 5.6 : 6.8, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       if (armed && bombIcon.complete && bombIcon.naturalWidth > 0) {
-        ctx.drawImage(bombIcon, sx - 4.8, sy - 4.8, 9.6, 9.6);
+        const bi = sectorMode ? 9.2 : 11;
+        ctx.drawImage(bombIcon, sx - bi / 2, sy - bi / 2, bi, bi);
       } else {
         ctx.fillStyle = "#fff";
-        ctx.font = "900 7px system-ui";
+        ctx.font = sectorMode ? "900 7px system-ui" : "900 8px system-ui";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(sp.id, sx, sy + 0.4);
@@ -219,7 +223,7 @@ export default function BombRadarCanvas({
       ctx.restore();
     }
 
-    // Live squad players projected via GPS/ENU -> pixel
+    // Live squad players projected via ENU/GPS
     const radarPlayers = players.filter(
       pl => pl.id !== me.id && (pl.online || pl.is_bot) && pl.hp > 0 && pl.alive !== false
     );
@@ -236,13 +240,13 @@ export default function BombRadarCanvas({
         px,
         py,
         headingDeg,
-        12,
+        sectorMode ? 11 : 15,
         ally ? "#22d3ee" : "#f43f5e",
-        ally ? "rgba(34,211,238,0.24)" : "rgba(244,63,94,0.24)"
+        ally ? "rgba(34,211,238,0.26)" : "rgba(244,63,94,0.26)"
       );
     }
 
-    // Local player / spectated teammate live blip + heading cone
+    // Local player / spectated teammate live blip + heading cone (clamped visually only at edge in 30m view)
     const activePlayer = spectating && spectateTarget ? spectateTarget : me;
     const selfImg =
       typeof activePlayer.lat === "number" && typeof activePlayer.lng === "number"
@@ -252,26 +256,32 @@ export default function BombRadarCanvas({
             -(spectating && spectateTarget ? (spectateTarget.pos_y ?? 0) : (selfEnu?.y ?? me.pos_y ?? 0)),
             { config: cfg }
           );
-    const selfX = half - drawR + (selfImg.x - sx0) * scaleToCanvas;
-    const selfY = half - drawR + (selfImg.y - sy0) * scaleToCanvas;
-    drawHeadingCone(selfX, selfY, radarYaw, 18, "#34d399", "rgba(52,211,153,0.32)");
+    let selfX = half - drawR + (selfImg.x - sx0) * scaleToCanvas;
+    let selfY = half - drawR + (selfImg.y - sy0) * scaleToCanvas;
+    const dxS = selfX - half;
+    const dyS = selfY - half;
+    const dS = Math.hypot(dxS, dyS);
+    if (dS > drawR - 5) {
+      selfX = half + (dxS / dS) * (drawR - 5);
+      selfY = half + (dyS / dS) * (drawR - 5);
+    }
+    drawHeadingCone(selfX, selfY, radarYaw, sectorMode ? 16 : 21, "#34d399", "rgba(52,211,153,0.34)");
 
-    ctx.restore(); // undo headingUp rotation
-    ctx.restore(); // undo circular clip
+    ctx.restore();
+    ctx.restore();
 
-    // Outer frame + orientation & scale labels
-    ctx.strokeStyle = outOfPlayZone ? "rgba(244,63,94,0.85)" : "rgba(148,163,184,0.55)";
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = isWeakGps || isStaleGps ? "rgba(251,191,36,0.85)" : outOfPlayZone ? "rgba(244,63,94,0.88)" : "rgba(148,163,184,0.55)";
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.arc(half, half, drawR, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.fillStyle = "rgba(226,232,240,0.88)";
+    ctx.fillStyle = "rgba(226,232,240,0.9)";
     ctx.font = "900 6.5px system-ui";
     ctx.textAlign = "center";
     ctx.fillText(headingUp ? "HDG" : "N", half, 11);
-    ctx.fillText(`${radiusM}/${scanLockM}/${preloadM}m`, half, size - 7);
-  }, [bs, me, players, myTeam, selfEnu, radarYaw, spectating, spectateTarget, headingUp, outOfPlayZone]);
+    ctx.fillText(sectorMode ? `${preloadM}m` : `${radiusM}m/${scanLockM}m`, half, size - 7);
+  }, [bs, me, players, myTeam, selfEnu, radarYaw, spectating, spectateTarget, headingUp, sectorMode, outOfPlayZone, isWeakGps, isStaleGps]);
 
   return (
     <div className="pointer-events-auto fixed left-3 top-[66px] z-20 flex flex-col items-center gap-1">
@@ -287,11 +297,37 @@ export default function BombRadarCanvas({
       >
         <canvas ref={canvasRef} style={{ width: size, height: size }} className="block rounded-full" />
       </button>
-      {outOfPlayZone && (
-        <div className="pointer-events-none whitespace-nowrap rounded bg-rose-950/90 px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-rose-200 ring-1 ring-rose-500/70">
-          OUT OF 30M ZONE
-        </div>
-      )}
+
+      {/* Compact radar zoom toggle: 30m TACTICAL vs 150m SECTOR */}
+      <button
+        type="button"
+        onPointerDown={e => {
+          e.stopPropagation();
+          setSectorMode(v => !v);
+        }}
+        className="rounded border border-white/20 bg-slate-950/85 px-2 py-0.5 text-[8.5px] font-black uppercase tracking-wider text-cyan-200 backdrop-blur active:bg-cyan-500/25"
+      >
+        {sectorMode ? "150m SECTOR" : "30m TACTICAL"}
+      </button>
+
+      {/* GPS quality / distance readout (makes WEAK_GPS / STALE_GPS obvious) */}
+      <div
+        className={`pointer-events-none whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[8.5px] font-black uppercase tracking-wider ring-1 ${
+          isWeakGps
+            ? "bg-amber-950/90 text-amber-200 ring-amber-400/70"
+            : isStaleGps
+              ? "bg-slate-950/90 text-slate-300 ring-slate-500/70"
+              : outOfPlayZone
+                ? "bg-rose-950/90 text-rose-200 ring-rose-500/70"
+                : "bg-emerald-950/85 text-emerald-200 ring-emerald-500/50"
+        }`}
+      >
+        {isWeakGps
+          ? `WEAK_GPS • ±${accDisplay !== null ? Math.round(accDisplay) : "?"}m`
+          : isStaleGps
+            ? "STALE_GPS"
+            : `${distDisplay !== null ? `${Math.round(distDisplay)}m` : "--"} • ±${accDisplay !== null ? Math.round(accDisplay) : "?"}m`}
+      </div>
     </div>
   );
 }

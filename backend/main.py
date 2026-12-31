@@ -385,14 +385,22 @@ class Room:
         for p in s.players.values():
             dist_m, in_scan, in_play = s._player_zone_metrics(p)
             spawn_dist_m, in_spawn = s._player_spawn_metrics(p)
+            gps_stale = (
+                False
+                if p.is_bot
+                else (p.pose_lat is None or p.pose_lng is None or (now - float(p.pose_updated_at or 0.0)) > 10.0)
+            )
             players_payload.append({
                 "id": p.pub, "name": p.name, "color": p.color, "team": p.team, "is_bot": p.is_bot,
                 "hp": p.hp, "alive": p.alive, "killer_id": p.killer_id, "ammo": p.ammo, "score": p.score, "coins": p.coins,
                 "online": True if p.is_bot else bool(p.ws),
                 "reloading": p.reload_at > 0, "shield": p.shield > now,
                 "yaw": p.yaw, "pitch": p.pitch, "pos_x": round(p.pos_x, 2), "pos_y": round(p.pos_y, 2),
-                "lat": p.pose_lat, "lng": p.pose_lng, "pose_updated_at": p.pose_updated_at,
+                "lat": p.pose_lat, "lng": p.pose_lng,
+                "accuracy_m": p.pose_accuracy_m,
+                "pose_updated_at": p.pose_updated_at,
                 "latest_pose": p.latest_pose,
+                "gps_stale": gps_stale,
                 "distance_to_anchor_m": dist_m,
                 "in_scan_lock": in_scan,
                 "in_play_zone": in_play,
@@ -1099,14 +1107,27 @@ class Room:
                 p.pos_x = round(float(m["x"]), 2)
             if isinstance(m.get("y"), (int, float)) and math.isfinite(m["y"]):
                 p.pos_y = round(float(m["y"]), 2)
+            acc_val = None
             if isinstance(m.get("accuracy_m"), (int, float)) and math.isfinite(m["accuracy_m"]):
-                p.pose_accuracy_m = round(max(0.0, float(m["accuracy_m"])), 1)
+                acc_val = round(max(0.0, float(m["accuracy_m"])), 1)
             lat, lng = m.get("lat"), m.get("lng")
             if (isinstance(lat, (int, float)) and isinstance(lng, (int, float))
                     and math.isfinite(lat) and math.isfinite(lng)
                     and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
-                p.pose_lat = round(float(lat), 7)
-                p.pose_lng = round(float(lng), 7)
+                # Reject coarse IP/cached fixes (>35m accuracy) so they never overwrite a valid pose.
+                if acc_val is not None and acc_val > 35.0:
+                    return
+                new_lat = round(float(lat), 7)
+                new_lng = round(float(lng), 7)
+                # Guard against impossible GPS jumps (>500m in <2s) unless this is the player's first fix.
+                if p.pose_lat is not None and p.pose_lng is not None and p.pose_updated_at > 0:
+                    dt_fix = now - p.pose_updated_at
+                    jump_m = haversine_m(p.pose_lat, p.pose_lng, new_lat, new_lng)
+                    if dt_fix < 2.0 and jump_m > 500.0:
+                        return
+                p.pose_accuracy_m = acc_val
+                p.pose_lat = new_lat
+                p.pose_lng = new_lng
                 p.pos_x, p.pos_y = latlng_to_meters(s.anchor["lat"], s.anchor["lng"], p.pose_lat, p.pose_lng)
                 p.latest_pose = {
                     "lat": p.pose_lat,
@@ -1115,8 +1136,10 @@ class Room:
                     "heading_deg": p.pose_heading_deg if p.pose_heading_deg is not None else p.yaw,
                     "ts": m.get("ts") if isinstance(m.get("ts"), (int, float)) else int(now * 1000),
                 }
+                p.pose_updated_at = now
                 s.dirty = True
-            p.pose_updated_at = now
+            elif a == "pose":
+                p.pose_updated_at = now
         elif a == "fire" and alive:
             if s.mode == "bomb" and not getattr(s, "combat_active", True):
                 return

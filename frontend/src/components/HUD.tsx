@@ -22,6 +22,7 @@ interface Props {
   reticleZone: HitZone;
   playerYaw: number;
   selfEnu?: { x: number; y: number };
+  gpsStatus?: { acc: number | null; weak: boolean; stale: boolean };
   spectateTarget: Player | null;
   spectateCount: number;
   insideSpot: "A" | "B" | "C" | null;
@@ -510,6 +511,7 @@ export default function HUD(p: Props) {
           players={state.players}
           myTeam={myTeam}
           selfEnu={p.selfEnu}
+          gpsStatus={p.gpsStatus}
           radarYaw={radarYaw}
           spectating={spectating}
           spectateTarget={p.spectateTarget}
