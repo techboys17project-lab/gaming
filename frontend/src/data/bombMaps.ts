@@ -1,0 +1,134 @@
+export interface GeoPoint {
+  lat: number;
+  lng: number;
+}
+
+export interface BombMapSite {
+  id: "A" | "B";
+  name: string;
+  lat: number;
+  lng: number;
+  x: number; // East meters relative to anchor
+  y: number; // South meters relative to anchor (-north)
+  radius_m: number;
+}
+
+export interface BombMapPack {
+  id: string;
+  name: string;
+  locationLabel: string;
+  imageUrl: string;
+  anchor: GeoPoint;
+  radius_meters: number;
+  scan_lock_radius_m: number;
+  preload_radius_m: number;
+  sites: BombMapSite[];
+  spawns: {
+    attackers: GeoPoint & { label: string; x: number; y: number };
+    rescuers: GeoPoint & { label: string; x: number; y: number };
+  };
+}
+
+const METERS_PER_DEG_LAT = 111320;
+
+export function latLngToEnuMeters(
+  lat: number,
+  lng: number,
+  anchor: GeoPoint
+): { east_m: number; north_m: number; x: number; y: number; distance_m: number } {
+  const cosLat = Math.max(0.01, Math.cos((anchor.lat * Math.PI) / 180));
+  const east_m = (lng - anchor.lng) * METERS_PER_DEG_LAT * cosLat;
+  const north_m = (lat - anchor.lat) * METERS_PER_DEG_LAT;
+  const x = east_m;
+  const y = -north_m;
+  return {
+    east_m,
+    north_m,
+    x,
+    y,
+    distance_m: Math.hypot(east_m, north_m),
+  };
+}
+
+export function enuMetersToLatLng(east_m: number, north_m: number, anchor: GeoPoint): GeoPoint {
+  const cosLat = Math.max(0.01, Math.cos((anchor.lat * Math.PI) / 180));
+  return {
+    lat: Number((anchor.lat + north_m / METERS_PER_DEG_LAT).toFixed(7)),
+    lng: Number((anchor.lng + east_m / (METERS_PER_DEG_LAT * cosLat)).toFixed(7)),
+  };
+}
+
+export function projectToRadarPx(
+  x_m: number,
+  y_m: number,
+  maxRadiusM: number,
+  halfPx: number,
+  drawRadiusPx: number
+): { px: number; py: number; clamped: boolean } {
+  const dist = Math.hypot(x_m, y_m);
+  const clamped = dist > maxRadiusM && maxRadiusM > 0;
+  const scale = clamped ? maxRadiusM / dist : 1;
+  const nx = (x_m * scale) / Math.max(1, maxRadiusM);
+  const ny = (y_m * scale) / Math.max(1, maxRadiusM);
+  return {
+    px: halfPx + nx * drawRadiusPx,
+    py: halfPx + ny * drawRadiusPx,
+    clamped,
+  };
+}
+
+const PUDHERI_ANCHOR: GeoPoint = { lat: 13.0846, lng: 79.6283 };
+const SITE_B_LL = enuMetersToLatLng(-24, 14, PUDHERI_ANCHOR);
+const ATTACKER_SPAWN_LL = enuMetersToLatLng(10, 48, PUDHERI_ANCHOR);
+const RESCUER_SPAWN_LL = enuMetersToLatLng(-18, -2, PUDHERI_ANCHOR);
+
+export const PUDHERI_BOMB_MAP: BombMapPack = {
+  id: "pudheri_periyapalaiyathu_30m",
+  name: "OPERATION PUDHERI",
+  locationLabel: "periyapalaiyathu amman, Pudheri (13.0846° N, 79.6283° E)",
+  imageUrl: "/assets/pudheri-bomb-map.png",
+  anchor: PUDHERI_ANCHOR,
+  radius_meters: 30,
+  scan_lock_radius_m: 55,
+  preload_radius_m: 150,
+  sites: [
+    {
+      id: "A",
+      name: "periyapalaiyathu amman",
+      lat: PUDHERI_ANCHOR.lat,
+      lng: PUDHERI_ANCHOR.lng,
+      x: 0,
+      y: 0,
+      radius_m: 5.0,
+    },
+    {
+      id: "B",
+      name: "Volleyball Ground",
+      lat: SITE_B_LL.lat,
+      lng: SITE_B_LL.lng,
+      x: -24,
+      y: -14,
+      radius_m: 5.0,
+    },
+  ],
+  spawns: {
+    attackers: {
+      label: "Attacker Squad",
+      lat: ATTACKER_SPAWN_LL.lat,
+      lng: ATTACKER_SPAWN_LL.lng,
+      x: 10,
+      y: -48,
+    },
+    rescuers: {
+      label: "Rescuer Squad",
+      lat: RESCUER_SPAWN_LL.lat,
+      lng: RESCUER_SPAWN_LL.lng,
+      x: -18,
+      y: 2,
+    },
+  },
+};
+
+export const BOMB_MAPS: Record<string, BombMapPack> = {
+  [PUDHERI_BOMB_MAP.id]: PUDHERI_BOMB_MAP,
+};

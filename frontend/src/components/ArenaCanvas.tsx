@@ -5,6 +5,7 @@ import ArmoryModal from "./ArmoryModal";
 import { ArmoryState } from "../armory";
 import { startCamera, stopCamera, wake, unwake } from "../camera";
 import { sfx } from "../audio";
+import { latLngToEnuMeters, PUDHERI_BOMB_MAP } from "../data/bombMaps";
 import { DEFAULT_LAYOUT, loadSettings, saveSettings } from "../settings";
 import { drawFallbackWeapon, drawPistol, drawPistolADS, drawRifle, drawRifleScope, drawSniper, drawSniperScope, GunAnchor, WEAPON_STATS } from "../weapons";
 import { BtnPos, Color, ControlId, HEX, HitEvent, HitZone, HudSettings, Player, State, Weapon } from "../types";
@@ -306,29 +307,49 @@ export default function ArenaCanvas(props: Props) {
   });
   const seenHitId = useRef("");
   const shotSeqRef = useRef(0);
-  const anchorSentRef = useRef(false);
+  const lastGpsPush = useRef<{ lat: number; lng: number; ts: number } | null>(null);
   useEffect(() => { fx.current.ammo = props.me.ammo; }, [props.me]);
   useEffect(() => { saveSettings(settings); }, [settings]);
 
-  // Host geolocation anchor for Bomb Mode real-map road-center spots (silent fallback).
+  // Real-time high-accuracy GPS watchPosition stream (deduped by distance/time) -> pose_update.
   useEffect(() => {
-    if (props.state.mode !== "bomb" || props.state.host !== props.me.id || anchorSentRef.current) return;
+    if (props.state.mode !== "bomb" && props.state.mode !== "arena" && props.state.mode !== "pvp") return;
     if (!("geolocation" in navigator)) return;
-    anchorSentRef.current = true;
-    navigator.geolocation.getCurrentPosition(
+    const watchId = navigator.geolocation.watchPosition(
       pos => {
-        const { latitude, longitude } = pos.coords;
-        if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
-          playerGeo.current = { lat: latitude, lng: longitude };
-          live.current.send({ type: "set_anchor", lat: latitude, lng: longitude });
+        const { latitude, longitude, accuracy, heading } = pos.coords;
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+        const nowTs = Date.now();
+        const prev = lastGpsPush.current;
+        const anchor = live.current.state.bomb_state?.anchor ?? PUDHERI_BOMB_MAP.anchor;
+        if (prev) {
+          const moved = latLngToEnuMeters(latitude, longitude, { lat: prev.lat, lng: prev.lng }).distance_m;
+          if (moved < 1.2 && nowTs - prev.ts < 2000) return;
         }
+        lastGpsPush.current = { lat: latitude, lng: longitude, ts: nowTs };
+        playerGeo.current = { lat: latitude, lng: longitude };
+        const enu = latLngToEnuMeters(latitude, longitude, anchor);
+        playerPos.current = { x: enu.x, y: enu.y };
+        const headingDeg =
+          typeof heading === "number" && Number.isFinite(heading)
+            ? heading
+            : Math.round(live.current.aim.current.yaw * 10) / 10;
+        live.current.send({
+          type: "pose_update",
+          lat: latitude,
+          lng: longitude,
+          accuracy_m: typeof accuracy === "number" && Number.isFinite(accuracy) ? Math.round(accuracy * 10) / 10 : null,
+          heading_deg: headingDeg,
+          ts: nowTs,
+        });
       },
       () => {
-        // Keep server fallback anchor if geolocation is denied or unavailable.
+        /* GPS denied or unavailable; server retains last known pose/anchor */
       },
-      { enableHighAccuracy: false, timeout: 4000, maximumAge: 60000 }
+      { enableHighAccuracy: true, maximumAge: 1000, timeout: 8000 }
     );
-  }, [props.state.mode, props.state.host, props.me.id]);
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [props.state.mode]);
 
   // Initialize solo Robots & Zombies wave when entering Single-Player mode.
   useEffect(() => {

@@ -5,9 +5,46 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-DEFAULT_ANCHOR = {"lat": 13.0827, "lng": 80.2707}
+PUDHERI_MAP_ID = "pudheri_periyapalaiyathu_30m"
+DEFAULT_ANCHOR = {"lat": 13.0846, "lng": 79.6283}
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
-SPOT_MIN_M, SPOT_MAX_M, SPOT_RADIUS_M, SPOT_MIN_SEP_M = 12.0, 30.0, 4.0, 14.0
+SPOT_MIN_M, SPOT_MAX_M, SPOT_RADIUS_M, SPOT_MIN_SEP_M = 12.0, 30.0, 5.0, 14.0
+SCAN_LOCK_RADIUS_M, PRELOAD_RADIUS_M = 55.0, 150.0
+
+def pudheri_sites(anchor: dict) -> list[dict]:
+    lat0 = float(anchor.get("lat", DEFAULT_ANCHOR["lat"]))
+    lng0 = float(anchor.get("lng", DEFAULT_ANCHOR["lng"]))
+    b_lat, b_lng = meters_to_latlng(lat0, lng0, -24.0, -14.0)
+    return [
+        {
+            "id": "A",
+            "name": "periyapalaiyathu amman",
+            "lat": round(lat0, 7),
+            "lng": round(lng0, 7),
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0,
+            "distance_m": 0.0,
+            "angle_deg": 0.0,
+            "radius_m": SPOT_RADIUS_M,
+            "radius": SPOT_RADIUS_M,
+            "on_road": True,
+        },
+        {
+            "id": "B",
+            "name": "Volleyball Ground",
+            "lat": b_lat,
+            "lng": b_lng,
+            "x": -24.0,
+            "y": -14.0,
+            "z": -14.0,
+            "distance_m": round(math.hypot(-24.0, -14.0), 1),
+            "angle_deg": round((math.degrees(math.atan2(-24.0, 14.0))) % 360.0, 1),
+            "radius_m": SPOT_RADIUS_M,
+            "radius": SPOT_RADIUS_M,
+            "on_road": True,
+        },
+    ]
 
 def meters_to_latlng(lat0: float, lng0: float, x_m: float, y_m: float) -> tuple[float, float]:
     # Radar convention: +x = East (m), +y/+z = South (m)
@@ -178,7 +215,10 @@ class Player:
         s.pos_y = 0.0
         s.pose_lat = None
         s.pose_lng = None
+        s.pose_accuracy_m = None
+        s.pose_heading_deg = None
         s.pose_updated_at = 0.0
+        s.latest_pose = None
         s.yaw, s.pitch, s.ph = 0.0, 0.0, random.uniform(0, math.tau)
         s.reset()
     def reset(s):
@@ -213,8 +253,12 @@ class Room:
         s.last_winner = None
         s.site_yaw = 0.0
         s.site_pitch = -2.0
+        s.map_id = PUDHERI_MAP_ID
         s.radius_meters = 30
-        s.spots = []
+        s.scan_lock_radius_m = int(SCAN_LOCK_RADIUS_M)
+        s.preload_radius_m = int(PRELOAD_RADIUS_M)
+        s.override_anchor = False
+        s.spots = pudheri_sites(s.anchor)
         s.planted_spot = None
         s.carrier_id = None
         s._spots_task = None
@@ -250,10 +294,17 @@ class Room:
     def generate_spots(s):
         return _fallback_road_spots(s.anchor, round_seed=s.round_number or 1)
 
+    def _player_zone_metrics(s, p) -> tuple[float | None, bool, bool]:
+        if p.pose_lat is None or p.pose_lng is None:
+            return None, False, False
+        dist = haversine_m(p.pose_lat, p.pose_lng, s.anchor["lat"], s.anchor["lng"])
+        return round(dist, 2), dist <= SCAN_LOCK_RADIUS_M, dist <= float(getattr(s, "radius_meters", 30) or 30)
+
     def bomb_state(s):
         s._ensure_bomb_defaults()
         return {
             "started": bool(getattr(s, "started", False)),
+            "map_id": getattr(s, "map_id", PUDHERI_MAP_ID),
             "round_number": s.round_number,
             "phase": s.phase,
             "phase_ends_at": float(getattr(s, "phase_ends_at", 0.0) or 0.0),
@@ -266,6 +317,9 @@ class Room:
             "site_yaw": float(getattr(s, "site_yaw", 0.0) or 0.0),
             "site_pitch": float(getattr(s, "site_pitch", -2.0) or -2.0),
             "radius_meters": int(getattr(s, "radius_meters", 30) or 30),
+            "scan_lock_radius_m": int(getattr(s, "scan_lock_radius_m", SCAN_LOCK_RADIUS_M) or SCAN_LOCK_RADIUS_M),
+            "preload_radius_m": int(getattr(s, "preload_radius_m", PRELOAD_RADIUS_M) or PRELOAD_RADIUS_M),
+            "override_anchor": bool(getattr(s, "override_anchor", False)),
             "anchor": dict(s.anchor),
             "spots": list(s.spots),
             "planted_spot": s.planted_spot,
@@ -276,15 +330,26 @@ class Room:
 
     def snapshot(s):
         now = time.time()
+        players_payload = []
+        for p in s.players.values():
+            dist_m, in_scan, in_play = s._player_zone_metrics(p)
+            players_payload.append({
+                "id": p.pub, "name": p.name, "color": p.color, "team": p.team, "is_bot": p.is_bot,
+                "hp": p.hp, "alive": p.alive, "killer_id": p.killer_id, "ammo": p.ammo, "score": p.score, "coins": p.coins,
+                "online": True if p.is_bot else bool(p.ws),
+                "reloading": p.reload_at > 0, "shield": p.shield > now,
+                "yaw": p.yaw, "pitch": p.pitch, "pos_x": round(p.pos_x, 2), "pos_y": round(p.pos_y, 2),
+                "lat": p.pose_lat, "lng": p.pose_lng, "pose_updated_at": p.pose_updated_at,
+                "latest_pose": p.latest_pose,
+                "distance_to_anchor_m": dist_m,
+                "in_scan_lock": in_scan,
+                "in_play_zone": in_play,
+                "ph": p.ph,
+            })
         snap = {"type": "state", "code": s.code, "state": s.state, "mode": s.mode, "now": now,
                 "left": max(0, s.ends - now), "wave": s.wave, "drones": s.drones,
                 "host": s.players[s.host].pub if s.host in s.players else None,
-                "players": [{"id": p.pub, "name": p.name, "color": p.color, "team": p.team, "is_bot": p.is_bot,
-                    "hp": p.hp, "alive": p.alive, "killer_id": p.killer_id, "ammo": p.ammo, "score": p.score, "coins": p.coins,
-                    "online": True if p.is_bot else bool(p.ws),
-                    "reloading": p.reload_at > 0, "shield": p.shield > now,
-                    "yaw": p.yaw, "pitch": p.pitch, "pos_x": round(p.pos_x, 2), "pos_y": round(p.pos_y, 2),
-                    "lat": p.pose_lat, "lng": p.pose_lng, "pose_updated_at": p.pose_updated_at, "ph": p.ph} for p in s.players.values()]}
+                "players": players_payload}
         if s.mode == "bomb":
             snap["bomb_state"] = s.bomb_state()
         elif s.mode in ("arena", "pvp"):
@@ -434,13 +499,13 @@ class Room:
         s.defuser_id = None
         s.last_winner = None
         s.planted_spot = None
-        # Instant deterministic fallback so round start NEVER hangs; upgrade via Overpass in background.
-        s.spots = _fallback_road_spots(s.anchor, round_seed=s.round_number)
-        if s.spots and isinstance(s.spots[0].get("angle_deg"), (int, float)):
-            s.site_yaw = round(((s.spots[0]["angle_deg"] + 180.0) % 360.0) - 180.0, 1)
+        # Lock Pudheri active sites A (periyapalaiyathu amman) & B (Volleyball Ground).
+        s.map_id = PUDHERI_MAP_ID
+        s.spots = pudheri_sites(s.anchor)
+        s.site_yaw = round(((s.spots[0]["angle_deg"] + 180.0) % 360.0) - 180.0, 1)
         if s._spots_task and not s._spots_task.done():
             s._spots_task.cancel()
-        s._spots_task = asyncio.create_task(s._upgrade_spots_from_overpass(dict(s.anchor), s.round_number))
+        s._spots_task = None
         for p in s.players.values():
             p.hp, p.ammo, p.alive, p.killer_id, p.reload_at, p.respawn_at, p.shield = MAX_HP, MAX_AMMO, True, None, 0, 0, 0
             p.pos_x, p.pos_y = 0.0, 0.0
@@ -708,7 +773,7 @@ class Room:
             s.planter_id = None
             s.plant_progress = 0.0
             s.plant_started_at = 0.0
-            await s.send(p, {"type": "bomb_error", "message": "Must be inside spot A, B, or C"})
+            await s.send(p, {"type": "bomb_error", "message": "Must be inside site A or B"})
             return
         if s.planter_id != pid or s.plant_started_at <= 0:
             s.plant_started_at = now
@@ -724,6 +789,16 @@ class Room:
         s._ensure_bomb_defaults()
         active = bool(m.get("active", True))
         if active and s.phase == "live" and s.bomb_status == "planted" and p.team == "rescuers":
+            if isinstance(m.get("lat"), (int, float)) and isinstance(m.get("lng"), (int, float)):
+                p.pos_x, p.pos_y = latlng_to_meters(s.anchor["lat"], s.anchor["lng"], float(m["lat"]), float(m["lng"]))
+            elif isinstance(m.get("x"), (int, float)) and isinstance(m.get("y"), (int, float)):
+                p.pos_x = float(m["x"])
+                p.pos_y = float(m["y"])
+            target_spot = next((sp for sp in s.spots if sp.get("id") == s.planted_spot), None)
+            if target_spot and not getattr(s, "override_anchor", False):
+                if math.hypot(p.pos_x - target_spot["x"], p.pos_y - target_spot["y"]) > target_spot.get("radius_m", SPOT_RADIUS_M) + 2.0:
+                    await s.send(p, {"type": "bomb_error", "message": f"Move closer to site {s.planted_spot} to defuse"})
+                    return
             s.defuser_id = pid
             s.dirty = True
         elif not active and s.defuser_id == pid:
@@ -844,13 +919,17 @@ class Room:
         elif a == "remove_bot":
             await s._handle_remove_bot(pid, p, m)
         elif a == "set_anchor" and pid == s.host and s.mode == "bomb":
-            lat, lng = m.get("lat"), m.get("lng")
-            if (isinstance(lat, (int, float)) and isinstance(lng, (int, float))
-                    and math.isfinite(lat) and math.isfinite(lng)
-                    and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
-                s.anchor = {"lat": round(float(lat), 7), "lng": round(float(lng), 7)}
-                s.dirty = True
-                await s.send_bomb_state()
+            # Host override_anchor is kept strictly for indoor/remote testing.
+            if m.get("override_anchor"):
+                lat, lng = m.get("lat"), m.get("lng")
+                if (isinstance(lat, (int, float)) and isinstance(lng, (int, float))
+                        and math.isfinite(lat) and math.isfinite(lng)
+                        and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+                    s.anchor = {"lat": round(float(lat), 7), "lng": round(float(lng), 7)}
+                    s.override_anchor = True
+                    s.spots = pudheri_sites(s.anchor)
+                    s.dirty = True
+                    await s.send_bomb_state()
         elif a == "start_bomb_match":
             await s._handle_start_bomb_match(pid, p, m)
         elif a == "start_arena_match":
@@ -863,21 +942,35 @@ class Room:
             await s._handle_bomb_plant(pid, p, m, active=bool(m.get("active", True)), now=now)
         elif a == "bomb_defuse":
             await s._handle_bomb_defuse(pid, p, m)
-        elif a == "pose":
+        elif a in ("pose", "pose_update"):
             if isinstance(m.get("yaw"), (int, float)) and math.isfinite(m["yaw"]):
                 p.yaw = round(float(m["yaw"]), 1)
+            if isinstance(m.get("heading_deg"), (int, float)) and math.isfinite(m["heading_deg"]):
+                p.pose_heading_deg = round(float(m["heading_deg"]), 1)
+                p.yaw = p.pose_heading_deg
             if isinstance(m.get("pitch"), (int, float)) and math.isfinite(m["pitch"]):
                 p.pitch = round(max(-89.0, min(89.0, float(m["pitch"]))), 1)
             if isinstance(m.get("x"), (int, float)) and math.isfinite(m["x"]):
                 p.pos_x = round(float(m["x"]), 2)
             if isinstance(m.get("y"), (int, float)) and math.isfinite(m["y"]):
                 p.pos_y = round(float(m["y"]), 2)
+            if isinstance(m.get("accuracy_m"), (int, float)) and math.isfinite(m["accuracy_m"]):
+                p.pose_accuracy_m = round(max(0.0, float(m["accuracy_m"])), 1)
             lat, lng = m.get("lat"), m.get("lng")
             if (isinstance(lat, (int, float)) and isinstance(lng, (int, float))
                     and math.isfinite(lat) and math.isfinite(lng)
                     and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
                 p.pose_lat = round(float(lat), 7)
                 p.pose_lng = round(float(lng), 7)
+                p.pos_x, p.pos_y = latlng_to_meters(s.anchor["lat"], s.anchor["lng"], p.pose_lat, p.pose_lng)
+                p.latest_pose = {
+                    "lat": p.pose_lat,
+                    "lng": p.pose_lng,
+                    "accuracy_m": p.pose_accuracy_m,
+                    "heading_deg": p.pose_heading_deg if p.pose_heading_deg is not None else p.yaw,
+                    "ts": m.get("ts") if isinstance(m.get("ts"), (int, float)) else int(now * 1000),
+                }
+                s.dirty = True
             p.pose_updated_at = now
         elif a == "fire" and alive:
             weapon = m.get("weapon") if m.get("weapon") in WEAPONS else "pistol"

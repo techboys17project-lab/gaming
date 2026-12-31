@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { projectToRadarPx, PUDHERI_BOMB_MAP } from "../data/bombMaps";
 import { BtnPos, ControlId, HEX, HitZone, HudSettings, Player, State, Weapon } from "../types";
 import { WEAPON_STATS } from "../weapons";
 
@@ -340,10 +341,10 @@ export default function HUD(p: Props) {
         </div>
       )}
 
-      {/* Bomb Mode: Carrier outside A/B/C prompt (PLANT button hidden until inside a spot) */}
+      {/* Bomb Mode: Carrier outside A/B prompt (PLANT button hidden until inside a spot) */}
       {!editing && isCarrier && bs?.phase === "live" && !p.insideSpot && (
         <div className="pointer-events-none absolute bottom-32 left-1/2 -translate-x-1/2 whitespace-nowrap text-xs font-bold tracking-wide text-amber-200 [text-shadow:0_2px_8px_rgba(0,0,0,0.9)]">
-          Move to A/B/C to plant{p.nearestSpotDist !== null ? ` • ${Math.ceil(p.nearestSpotDist)}m` : ""}
+          Move to A/B to plant{p.nearestSpotDist !== null ? ` • ${Math.ceil(p.nearestSpotDist)}m` : ""}
         </div>
       )}
 
@@ -391,45 +392,18 @@ export default function HUD(p: Props) {
         </button>
       )}
 
-      {/* Top-left 30m real-map tactical radar in Bomb Mode showing tiles, players, road-center A/B/C, yaw, and armed pulse */}
+      {/* Top-left 30m real-map tactical radar in Bomb Mode showing Pudheri map, 30m/55m/150m rings, squads, and sites A/B */}
       {!editing && isBomb && bs && (() => {
-        const radiusM = bs.radius_meters || 30;
-        const size = 96;
+        const radiusM = bs.radius_meters || PUDHERI_BOMB_MAP.radius_meters;
+        const scanLockM = bs.scan_lock_radius_m || PUDHERI_BOMB_MAP.scan_lock_radius_m;
+        const preloadM = bs.preload_radius_m || PUDHERI_BOMB_MAP.preload_radius_m;
+        const size = 104;
         const half = size / 2;
         const maxR = half - 8;
-        const baseAnchor = bs.anchor ?? { lat: 13.0827, lng: 80.2707 };
-        const baseCosLat = Math.max(0.01, Math.cos((baseAnchor.lat * Math.PI) / 180));
-        const anchor = {
-          lat: baseAnchor.lat - radarCenterY / 111320,
-          lng: baseAnchor.lng + radarCenterX / (111320 * baseCosLat),
-        };
-        const zoom = 18;
-        const n = 2 ** zoom;
-        const latRad = (anchor.lat * Math.PI) / 180;
-        const tileX = ((anchor.lng + 180) / 360) * n;
-        const tileY = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
-        const metersPerPxAtTile = (156543.03392 * Math.cos(latRad)) / n;
-        const pxPerMeter = maxR / radiusM;
-        const tileDrawSize = 256 * metersPerPxAtTile * pxPerMeter;
-        const baseTx = Math.floor(tileX);
-        const baseTy = Math.floor(tileY);
-        const fracX = tileX - baseTx;
-        const fracY = tileY - baseTy;
-        const tiles: Array<{ key: string; x: number; y: number; url: string }> = [];
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const tx = ((baseTx + dx) % n + n) % n;
-            const ty = baseTy + dy;
-            if (ty < 0 || ty >= n) continue;
-            tiles.push({
-              key: `${tx}-${ty}`,
-              x: half + (dx - fracX) * tileDrawSize,
-              y: half + (dy - fracY) * tileDrawSize,
-              url: `https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png`,
-            });
-          }
-        }
         const radarPlayers = state.players.filter(pl => pl.id !== me.id && (pl.online || pl.is_bot) && pl.hp > 0 && pl.alive !== false);
+        const sites = bs.spots.length ? bs.spots : PUDHERI_BOMB_MAP.sites;
+        const scanRingR = Math.min(maxR, (scanLockM / preloadM) * maxR);
+        const playRingR = Math.min(maxR, (radiusM / preloadM) * maxR);
         return (
           <div
             className="tac-pill pointer-events-none fixed left-3 top-[66px] z-20 flex flex-col items-center rounded-full p-1 shadow-[0_6px_24px_rgba(2,6,23,0.75)]"
@@ -440,57 +414,45 @@ export default function HUD(p: Props) {
                 <clipPath id="bomb-radar-clip">
                   <circle cx={half} cy={half} r={maxR} />
                 </clipPath>
-                <radialGradient id="bomb-radar-vignette" cx="50%" cy="50%" r="50%">
-                  <stop offset="62%" stopColor="rgba(2,6,23,0.12)" />
-                  <stop offset="100%" stopColor="rgba(2,6,23,0.68)" />
-                </radialGradient>
               </defs>
-              {/* Dark fallback backing */}
-              <circle cx={half} cy={half} r={maxR} fill="#0b1220" />
-              {/* Free OpenStreetMap tiles (no API key required) with dark tactical filter + safe fallback */}
+              {/* Pudheri map backdrop clipped cleanly inside the radar circle */}
+              <circle cx={half} cy={half} r={maxR} fill="#07111e" />
               <g clipPath="url(#bomb-radar-clip)">
-                {tiles.map(tile =>
-                  failedTiles[tile.key] ? null : (
-                    <image
-                      key={tile.key}
-                      href={tile.url}
-                      x={tile.x}
-                      y={tile.y}
-                      width={tileDrawSize}
-                      height={tileDrawSize}
-                      preserveAspectRatio="none"
-                      opacity={0.88}
-                      style={{ filter: "invert(0.92) hue-rotate(180deg) saturate(0.45) brightness(0.72) contrast(1.18)" }}
-                      onError={() =>
-                        setFailedTiles(prev => (prev[tile.key] ? prev : { ...prev, [tile.key]: true }))
-                      }
-                    />
-                  )
-                )}
-                <circle cx={half} cy={half} r={maxR} fill="url(#bomb-radar-vignette)" />
+                <image
+                  href={PUDHERI_BOMB_MAP.imageUrl}
+                  x={half - maxR * 1.48}
+                  y={half - maxR * 1.05}
+                  width={maxR * 2.96}
+                  height={maxR * 2.1}
+                  preserveAspectRatio="xMidYMid slice"
+                  opacity={failedTiles["pudheri"] ? 0 : 0.72}
+                  onError={() => setFailedTiles(prev => (prev["pudheri"] ? prev : { ...prev, pudheri: true }))}
+                />
+                <circle cx={half} cy={half} r={maxR} fill="rgba(2,6,23,0.28)" />
               </g>
-              {/* Subtle tactical rings & crosshairs */}
-              <circle cx={half} cy={half} r={maxR} fill="none" stroke="rgba(148,163,184,0.45)" strokeWidth="1" />
-              <circle cx={half} cy={half} r={maxR * 0.5} fill="none" stroke="rgba(148,163,184,0.22)" strokeDasharray="2 2" strokeWidth="0.9" />
-              <line x1={half - maxR} y1={half} x2={half + maxR} y2={half} stroke="rgba(148,163,184,0.14)" strokeWidth="0.8" />
-              <line x1={half} y1={half - maxR} x2={half} y2={half + maxR} stroke="rgba(148,163,184,0.14)" strokeWidth="0.8" />
-              {/* Teammate & opponent blips */}
-              {radarPlayers.map((pl, idx) => {
+              {/* 150m preload, 55m scan lock, and 30m playable radius rings */}
+              <circle cx={half} cy={half} r={maxR} fill="none" stroke="rgba(148,163,184,0.45)" strokeWidth="1" strokeDasharray="2 2" />
+              <circle cx={half} cy={half} r={scanRingR} fill="none" stroke="rgba(56,189,248,0.65)" strokeWidth="1" />
+              <circle cx={half} cy={half} r={playRingR} fill="none" stroke="rgba(251,191,36,0.85)" strokeWidth="1.2" />
+              {/* Live squad players projected via ENU meters */}
+              {radarPlayers.map(pl => {
                 const ally = pl.team === myTeam;
-                const angDeg = pl.yaw ?? (idx * 137.5) % 360;
-                const angRad = (angDeg * Math.PI) / 180;
-                const rDist = ally ? maxR * 0.28 : maxR * 0.58;
-                const px = half + Math.sin(angRad) * rDist;
-                const py = half - Math.cos(angRad) * rDist;
+                const { px, py } = projectToRadarPx(
+                  (pl.pos_x ?? 0) - radarCenterX,
+                  (pl.pos_y ?? 0) - radarCenterY,
+                  radiusM,
+                  half,
+                  maxR
+                );
                 return (
                   <circle
                     key={pl.id}
                     cx={px}
                     cy={py}
-                    r={ally ? 2.4 : 2.6}
-                    fill={ally ? "#34d399" : HEX[pl.color] ?? "#f43f5e"}
+                    r={ally ? 2.6 : 2.8}
+                    fill={ally ? "#22d3ee" : "#f43f5e"}
                     stroke="rgba(2,6,23,0.9)"
-                    strokeWidth="0.8"
+                    strokeWidth="0.9"
                   />
                 );
               })}
@@ -499,40 +461,35 @@ export default function HUD(p: Props) {
                 <path d="M 0 0 L -14 -30 A 33 33 0 0 1 14 -30 Z" fill="rgba(34,211,238,0.18)" />
                 <polygon points="0,-6 4,4 0,2 -4,4" fill={spectating && p.spectateTarget ? "#34d399" : "#22d3ee"} />
               </g>
-              {/* Bomb spots A, B, C snapped to road centerlines */}
-              {bs.spots.map(sp => {
-                const sx = half + ((sp.x - radarCenterX) / radiusM) * maxR;
-                const sy = half + ((sp.y - radarCenterY) / radiusM) * maxR;
+              {/* Bomb sites A & B mapped accurately */}
+              {sites.map(sp => {
+                const { px: sx, py: sy } = projectToRadarPx(
+                  sp.x - radarCenterX,
+                  sp.y - radarCenterY,
+                  radiusM,
+                  half,
+                  maxR
+                );
                 const armed = bs.bomb_status === "planted" && bs.planted_spot === sp.id;
                 const fill = armed ? "#f43f5e" : "#fbbf24";
                 return (
                   <g key={sp.id}>
-                    {/* Subtle road-center ring */}
-                    <circle
-                      cx={sx}
-                      cy={sy}
-                      r="9.5"
-                      fill="none"
-                      stroke={armed ? "rgba(244,63,94,0.45)" : "rgba(251,191,36,0.32)"}
-                      strokeWidth="0.9"
-                      strokeDasharray={sp.on_road ? undefined : "2 1.5"}
-                    />
                     {armed && (
                       <circle cx={sx} cy={sy} r="11" fill="none" stroke="#f43f5e" strokeWidth="2" className="animate-ping" />
                     )}
-                    <circle cx={sx} cy={sy} r="6.2" fill={armed ? "rgba(244,63,94,0.4)" : "rgba(2,6,23,0.68)"} stroke={fill} strokeWidth="1.4" />
+                    <circle cx={sx} cy={sy} r="6.4" fill={armed ? "rgba(244,63,94,0.4)" : "rgba(2,6,23,0.72)"} stroke={fill} strokeWidth="1.4" />
                     {armed ? (
                       <image href="/assets/bomb.png" x={sx - 6} y={sy - 6} width="12" height="12" preserveAspectRatio="xMidYMid meet" />
                     ) : (
-                      <text x={sx} y={sy + 2.8} textAnchor="middle" fill="#fff" fontSize="7.8" fontWeight="900">
+                      <text x={sx} y={sy + 2.8} textAnchor="middle" fill="#fff" fontSize="8" fontWeight="900">
                         {sp.id}
                       </text>
                     )}
                   </g>
                 );
               })}
-              <text x={half} y={size - 1.5} textAnchor="middle" fill="rgba(226,232,240,0.85)" fontSize="6.8" fontWeight="700">
-                {radiusM}m
+              <text x={half} y={size - 1.5} textAnchor="middle" fill="rgba(226,232,240,0.9)" fontSize="6.6" fontWeight="700">
+                {radiusM}m • {me.in_play_zone ? "IN ZONE" : me.in_scan_lock ? "SCAN" : "OUT"}
               </text>
             </svg>
           </div>

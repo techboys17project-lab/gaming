@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { PUDHERI_BOMB_MAP } from "../data/bombMaps";
 import { HEX, State, Team } from "../types";
 
 interface Props {
@@ -125,11 +126,11 @@ export default function BombLobby({ state, you, fullscreen, send, onLeave, onFul
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-slate-950 text-white">
       <img
-        src="/lobby-bg.jpg"
-        alt=""
-        className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-45 blur-[2px]"
+        src={PUDHERI_BOMB_MAP.imageUrl}
+        alt="Operation Pudheri tactical briefing map"
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center opacity-45"
       />
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-slate-950/85 via-slate-950/65 to-slate-950/90" />
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-slate-950/85 via-slate-950/55 to-slate-950/90" />
 
       {/* Top header */}
       <header className="safe relative z-10 flex items-center justify-between gap-3 border-b border-white/10 bg-slate-950/55 px-4 py-2.5 backdrop-blur-md">
@@ -139,7 +140,7 @@ export default function BombLobby({ state, you, fullscreen, send, onLeave, onFul
               BOMB <span className="text-red-500">MODE</span>
             </h1>
             <div className="mt-0.5 text-[10px] font-bold uppercase tracking-[0.22em] text-slate-400">
-              Pre-Match Lobby • 50m Spots • 1-Life Rounds
+              {PUDHERI_BOMB_MAP.name} • 30m / 55m / 150m • Sites A &amp; B • 1-Life
             </div>
           </div>
         </div>

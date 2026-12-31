@@ -8,15 +8,16 @@ function parseBombState(raw: any): BombState | undefined {
         .filter((sp: any) => sp && (sp.id === "A" || sp.id === "B" || sp.id === "C"))
         .map((sp: any) => ({
           id: sp.id,
+          ...(typeof sp.name === "string" && sp.name ? { name: sp.name } : {}),
           ...(typeof sp.lat === "number" ? { lat: sp.lat } : {}),
           ...(typeof sp.lng === "number" ? { lng: sp.lng } : {}),
-          distance_m: Number(sp.distance_m) || 35,
+          distance_m: Number(sp.distance_m) || 0,
           angle_deg: Number(sp.angle_deg) || 0,
           x: Number(sp.x) || 0,
           y: Number(sp.y) || 0,
           z: typeof sp.z === "number" ? sp.z : Number(sp.y) || 0,
-          radius_m: Number(sp.radius_m) || Number(sp.radius) || 4,
-          radius: Number(sp.radius) || Number(sp.radius_m) || 4,
+          radius_m: Number(sp.radius_m) || Number(sp.radius) || 5,
+          radius: Number(sp.radius) || Number(sp.radius_m) || 5,
           ...(typeof sp.on_road === "boolean" ? { on_road: sp.on_road } : {}),
         }))
     : [];
@@ -32,6 +33,7 @@ function parseBombState(raw: any): BombState | undefined {
     raw.last_winner === "attackers" || raw.last_winner === "rescuers" ? raw.last_winner : null;
   return {
     started: Boolean(raw.started),
+    ...(typeof raw.map_id === "string" && raw.map_id ? { map_id: raw.map_id } : {}),
     round_number: Number(raw.round_number) || 0,
     phase,
     phase_ends_at: Number(raw.phase_ends_at) || 0,
@@ -50,6 +52,9 @@ function parseBombState(raw: any): BombState | undefined {
     site_yaw: Number(raw.site_yaw) || 0,
     site_pitch: Number(raw.site_pitch) || 0,
     radius_meters: Number(raw.radius_meters) || 30,
+    scan_lock_radius_m: Number(raw.scan_lock_radius_m) || 55,
+    preload_radius_m: Number(raw.preload_radius_m) || 150,
+    override_anchor: Boolean(raw.override_anchor),
     ...(anchor ? { anchor } : {}),
     spots,
     planted_spot: raw.planted_spot === "A" || raw.planted_spot === "B" || raw.planted_spot === "C" ? raw.planted_spot : null,
@@ -168,6 +173,18 @@ export class Net {
               lat: typeof pl?.lat === "number" && Number.isFinite(pl.lat) ? pl.lat : null,
               lng: typeof pl?.lng === "number" && Number.isFinite(pl.lng) ? pl.lng : null,
               pose_updated_at: typeof pl?.pose_updated_at === "number" ? pl.pose_updated_at : 0,
+              latest_pose:
+                pl?.latest_pose &&
+                typeof pl.latest_pose.lat === "number" &&
+                typeof pl.latest_pose.lng === "number"
+                  ? pl.latest_pose
+                  : null,
+              distance_to_anchor_m:
+                typeof pl?.distance_to_anchor_m === "number" && Number.isFinite(pl.distance_to_anchor_m)
+                  ? pl.distance_to_anchor_m
+                  : null,
+              in_scan_lock: Boolean(pl?.in_scan_lock),
+              in_play_zone: Boolean(pl?.in_play_zone),
               ph: typeof pl?.ph === "number" ? pl.ph : 0,
             }))
           : [];
@@ -272,8 +289,18 @@ export class Net {
     this.send({ type: "bomb_defuse", active });
   }
 
-  sendSetAnchor(lat: number, lng: number) {
-    this.send({ type: "set_anchor", lat, lng });
+  sendSetAnchor(lat: number, lng: number, override_anchor = false) {
+    this.send({ type: "set_anchor", lat, lng, override_anchor });
+  }
+
+  sendPoseUpdate(payload: {
+    lat: number;
+    lng: number;
+    accuracy_m: number | null;
+    heading_deg: number;
+    ts: number;
+  }) {
+    this.send({ type: "pose_update", ...payload });
   }
 
   sendSwitchTeam(team: Team, target_id?: string) {
