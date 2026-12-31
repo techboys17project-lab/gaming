@@ -71,18 +71,22 @@ export default function App() {
         setYou(m.you);
       }
       else if (m.type === "hit") {
-        if (typeof m.points_delta === "number") {
+        if (typeof m.damage === "number") {
           setLastHit(m as HitEvent);
-          // Immediately sync opponent HP and scores before the next state tick.
+          // Immediately sync opponent HP & alive state before the next state tick (no point pop-ups on hit).
           setState(prev => {
             if (!prev) return prev;
             return {
               ...prev,
-              players: prev.players.map(pl => ({
-                ...pl,
-                hp: pl.id === m.target_id ? m.target_hp : pl.hp,
-                score: typeof m.scores?.[pl.id] === "number" ? m.scores[pl.id] : pl.score,
-              })),
+              players: prev.players.map(pl =>
+                pl.id === m.target_id
+                  ? {
+                      ...pl,
+                      hp: m.target_hp,
+                      alive: typeof m.target_alive === "boolean" ? m.target_alive : m.target_hp > 0,
+                    }
+                  : pl
+              ),
             };
           });
           if (m.shooter_id === youRef.current) {

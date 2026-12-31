@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { BtnPos, ControlId, HEX, HitZone, HudSettings, Player, State, Weapon } from "../types";
 import { WEAPON_STATS } from "../weapons";
 
@@ -10,6 +10,7 @@ interface Props {
   weapon: Weapon;
   ownedWeapons: Weapon[];
   bombEquipped: boolean;
+  isBombEquipped?: boolean;
   plantHoldProgress: number;
   soloWave: number;
   soloScore: number;
@@ -101,6 +102,7 @@ export default function HUD(p: Props) {
   const t = Math.ceil(state.left);
   const dragging = useRef<ControlId | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const [failedTiles, setFailedTiles] = useState<Record<string, boolean>>({});
 
   const posStyle = (id: ControlId) => ({
     left: `${settings.layout[id].x}%`,
@@ -147,7 +149,7 @@ export default function HUD(p: Props) {
   const bombLeft = bs && bs.bomb_status === "planted" ? Math.max(0, bs.bomb_expires_at - serverNow) : 0;
   const phaseLeft = bs ? Math.max(0, bs.phase_ends_at - serverNow) : 0;
   const isCarrier = isBomb && Boolean(bs?.carrier_id) && me.id === bs?.carrier_id && bs?.bomb_status === "unplanted" && isAlive;
-  const holdingBomb = isCarrier && p.bombEquipped;
+  const holdingBomb = isCarrier && Boolean(p.isBombEquipped ?? p.bombEquipped);
   const carrierPlayer = isBomb && bs?.carrier_id ? state.players.find(pl => pl.id === bs.carrier_id) : null;
   const canPlant = isCarrier && bs?.phase === "live" && Boolean(p.insideSpot);
   const canDefuse = isBomb && bs?.phase === "live" && bs.bomb_status === "planted" && myTeam === "rescuers" && isAlive;
@@ -412,9 +414,9 @@ export default function HUD(p: Props) {
         </button>
       )}
 
-      {/* Top-left 50m real-map tactical radar in Bomb Mode showing tiles, players, road-center A/B/C, yaw, and armed pulse */}
+      {/* Top-left 30m real-map tactical radar in Bomb Mode showing tiles, players, road-center A/B/C, yaw, and armed pulse */}
       {!editing && isBomb && bs && (() => {
-        const radiusM = bs.radius_meters || 50;
+        const radiusM = bs.radius_meters || 30;
         const size = 96;
         const half = size / 2;
         const maxR = half - 8;
@@ -446,7 +448,7 @@ export default function HUD(p: Props) {
               key: `${tx}-${ty}`,
               x: half + (dx - fracX) * tileDrawSize,
               y: half + (dy - fracY) * tileDrawSize,
-              url: `https://basemaps.cartocdn.com/dark_all/${zoom}/${tx}/${ty}.png`,
+              url: `https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png`,
             });
           }
         }
@@ -468,20 +470,26 @@ export default function HUD(p: Props) {
               </defs>
               {/* Dark fallback backing */}
               <circle cx={half} cy={half} r={maxR} fill="#0b1220" />
-              {/* Real dark tactical map tiles aligned to bs.anchor */}
+              {/* Free OpenStreetMap tiles (no API key required) with dark tactical filter + safe fallback */}
               <g clipPath="url(#bomb-radar-clip)">
-                {tiles.map(tile => (
-                  <image
-                    key={tile.key}
-                    href={tile.url}
-                    x={tile.x}
-                    y={tile.y}
-                    width={tileDrawSize}
-                    height={tileDrawSize}
-                    preserveAspectRatio="none"
-                    opacity={0.92}
-                  />
-                ))}
+                {tiles.map(tile =>
+                  failedTiles[tile.key] ? null : (
+                    <image
+                      key={tile.key}
+                      href={tile.url}
+                      x={tile.x}
+                      y={tile.y}
+                      width={tileDrawSize}
+                      height={tileDrawSize}
+                      preserveAspectRatio="none"
+                      opacity={0.88}
+                      style={{ filter: "invert(0.92) hue-rotate(180deg) saturate(0.45) brightness(0.72) contrast(1.18)" }}
+                      onError={() =>
+                        setFailedTiles(prev => (prev[tile.key] ? prev : { ...prev, [tile.key]: true }))
+                      }
+                    />
+                  )
+                )}
                 <circle cx={half} cy={half} r={maxR} fill="url(#bomb-radar-vignette)" />
               </g>
               {/* Subtle tactical rings & crosshairs */}

@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 DEFAULT_ANCHOR = {"lat": 13.0827, "lng": 80.2707}
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
-SPOT_MIN_M, SPOT_MAX_M, SPOT_RADIUS_M, SPOT_MIN_SEP_M = 30.0, 50.0, 4.0, 24.0
+SPOT_MIN_M, SPOT_MAX_M, SPOT_RADIUS_M, SPOT_MIN_SEP_M = 12.0, 30.0, 4.0, 14.0
 
 def meters_to_latlng(lat0: float, lng0: float, x_m: float, y_m: float) -> tuple[float, float]:
     # Radar convention: +x = East (m), +y/+z = South (m)
@@ -42,7 +42,7 @@ def _build_spot(label: str, lat0: float, lng0: float, x_m: float, y_m: float, on
     }
 
 def _fallback_road_spots(anchor: dict, existing: list[dict] | None = None, round_seed: int = 1) -> list[dict]:
-    # Deterministic fallback road-center segments at 30-50m (>= 100 deg separation).
+    # Deterministic fallback road-center segments at 12-30m (>= 100 deg separation).
     lat0, lng0 = float(anchor["lat"]), float(anchor["lng"])
     chosen: list[dict] = list(existing) if existing else []
     rng = random.Random(f"{lat0:.5f}:{lng0:.5f}:{round_seed}")
@@ -50,7 +50,7 @@ def _fallback_road_spots(anchor: dict, existing: list[dict] | None = None, round
     fallback_candidates = []
     for offset in (0.0, 118.0, 236.0, 60.0, 178.0, 296.0):
         ang = (base_angle + offset + rng.uniform(-10.0, 10.0)) % 360.0
-        dist = rng.uniform(33.0, 47.0)
+        dist = rng.uniform(14.0, 28.0)
         rad = math.radians(ang)
         fallback_candidates.append((math.sin(rad) * dist, -math.cos(rad) * dist))
     labels = ("A", "B", "C")
@@ -61,14 +61,14 @@ def _fallback_road_spots(anchor: dict, existing: list[dict] | None = None, round
             chosen.append(_build_spot(labels[len(chosen)], lat0, lng0, x_m, y_m, on_road=False))
     while len(chosen) < 3:
         ang = (base_angle + len(chosen) * 120.0) % 360.0
-        dist = 38.0
+        dist = 22.0
         rad = math.radians(ang)
         chosen.append(_build_spot(labels[len(chosen)], lat0, lng0, math.sin(rad) * dist, -math.cos(rad) * dist, on_road=False))
     return chosen
 
 def fetch_road_center_spots(anchor: dict, round_seed: int = 1) -> list[dict]:
-    lat0, lng0 = float(anchor["lat"]), float(anchor["lng"])
-    query = f'[out:json][timeout:3];way(around:70,{lat0:.6f},{lng0:.6f})["highway"];out geom;'
+    lat0, lng0 = float(anchor.get("lat", DEFAULT_ANCHOR["lat"])), float(anchor.get("lng", DEFAULT_ANCHOR["lng"]))
+    query = f'[out:json][timeout:2];way(around:40,{lat0:.6f},{lng0:.6f})["highway"];out geom;'
     candidates: list[tuple[float, float, float, float, int]] = []
     try:
         data = urllib.parse.urlencode({"data": query}).encode("utf-8")
@@ -77,7 +77,7 @@ def fetch_road_center_spots(anchor: dict, round_seed: int = 1) -> list[dict]:
             data=data,
             headers={"User-Agent": "WarzoneAR-BombMode/1.0"},
         )
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
+        with urllib.request.urlopen(req, timeout=1.8) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         for el in payload.get("elements", []):
             geom = el.get("geometry") or []
@@ -121,6 +121,22 @@ def fetch_road_center_spots(anchor: dict, round_seed: int = 1) -> list[dict]:
 
     return _fallback_road_spots(anchor, round_seed=round_seed)
 
+def pistol_range_damage(distance_m: float) -> int:
+    d = max(0.0, float(distance_m)) if math.isfinite(distance_m) else 10.0
+    if d <= 5.0:
+        return 15
+    if d <= 10.0:
+        return 10
+    return max(1, round(10.0 - (d - 10.0) * 0.25))
+
+def haversine_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    r = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp * 0.5) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl * 0.5) ** 2
+    return 2.0 * r * math.asin(min(1.0, math.sqrt(a)))
+
 COOLDOWN, SHIELD, MAX_HP, MAX_AMMO, RELOAD = 0.25, 2.0, 100, 12, 1.2
 WEAPONS = {
     "pistol": {"cooldown": 0.25, "reload": 1.2, "body_damage": 20, "head_damage": 40, "body_score": 5, "head_score": -30},
@@ -155,6 +171,9 @@ class Player:
         s.coins = 0
         s.pos_x = 0.0
         s.pos_y = 0.0
+        s.pose_lat = None
+        s.pose_lng = None
+        s.pose_updated_at = 0.0
         s.yaw, s.pitch, s.ph = 0.0, 0.0, random.uniform(0, math.tau)
         s.reset()
     def reset(s):
@@ -188,32 +207,61 @@ class Room:
         s.last_winner = None
         s.site_yaw = 0.0
         s.site_pitch = -2.0
-        s.radius_meters = 50
+        s.radius_meters = 30
         s.spots = []
         s.planted_spot = None
         s.carrier_id = None
+        s._spots_task = None
         s.last_tick = time.time()
+
+    def _ensure_bomb_defaults(s):
+        if not isinstance(getattr(s, "anchor", None), dict) or "lat" not in s.anchor or "lng" not in s.anchor:
+            s.anchor = dict(DEFAULT_ANCHOR)
+        if not isinstance(getattr(s, "spots", None), list):
+            s.spots = []
+        if not isinstance(getattr(s, "round_wins", None), dict):
+            s.round_wins = {"attackers": 0, "rescuers": 0}
+        s.round_wins.setdefault("attackers", 0)
+        s.round_wins.setdefault("rescuers", 0)
+        if getattr(s, "bomb_status", None) not in ("unplanted", "planted", "defused", "exploded"):
+            s.bomb_status = "unplanted"
+        if getattr(s, "phase", None) not in ("lobby", "buy", "live", "round_over"):
+            s.phase = "lobby"
+        s.round_number = int(getattr(s, "round_number", 0) or 0)
+        s.carrier_id = getattr(s, "carrier_id", None) or None
+        s.planted_spot = getattr(s, "planted_spot", None) or None
+
+    def _is_inside_spot(s, x: float, y: float) -> str | None:
+        for sp in (s.spots or []):
+            sx = sp.get("x")
+            sy = sp.get("y")
+            rad = sp.get("radius_m", sp.get("radius", SPOT_RADIUS_M))
+            if isinstance(sx, (int, float)) and isinstance(sy, (int, float)) and isinstance(rad, (int, float)):
+                if math.hypot(x - sx, y - sy) <= rad:
+                    return sp.get("id")
+        return None
 
     def generate_spots(s):
         return _fallback_road_spots(s.anchor, round_seed=s.round_number or 1)
 
     def bomb_state(s):
+        s._ensure_bomb_defaults()
         return {
-            "started": s.started,
+            "started": bool(getattr(s, "started", False)),
             "round_number": s.round_number,
             "phase": s.phase,
-            "phase_ends_at": s.phase_ends_at,
+            "phase_ends_at": float(getattr(s, "phase_ends_at", 0.0) or 0.0),
             "bomb_status": s.bomb_status,
-            "plant_progress": round(s.plant_progress, 3),
-            "defuse_progress": round(s.defuse_progress, 3),
-            "bomb_expires_at": s.bomb_expires_at,
+            "plant_progress": round(float(getattr(s, "plant_progress", 0.0) or 0.0), 3),
+            "defuse_progress": round(float(getattr(s, "defuse_progress", 0.0) or 0.0), 3),
+            "bomb_expires_at": float(getattr(s, "bomb_expires_at", 0.0) or 0.0),
             "wins": dict(s.round_wins),
-            "last_winner": s.last_winner,
-            "site_yaw": s.site_yaw,
-            "site_pitch": s.site_pitch,
-            "radius_meters": s.radius_meters,
+            "last_winner": getattr(s, "last_winner", None),
+            "site_yaw": float(getattr(s, "site_yaw", 0.0) or 0.0),
+            "site_pitch": float(getattr(s, "site_pitch", -2.0) or -2.0),
+            "radius_meters": int(getattr(s, "radius_meters", 30) or 30),
             "anchor": dict(s.anchor),
-            "spots": s.spots,
+            "spots": list(s.spots),
             "planted_spot": s.planted_spot,
             "carrier_id": s.carrier_id,
         }
@@ -229,7 +277,8 @@ class Room:
                     "hp": p.hp, "alive": p.alive, "killer_id": p.killer_id, "ammo": p.ammo, "score": p.score, "coins": p.coins,
                     "online": True if p.is_bot else bool(p.ws),
                     "reloading": p.reload_at > 0, "shield": p.shield > now,
-                    "yaw": p.yaw, "pitch": p.pitch, "pos_x": round(p.pos_x, 2), "pos_y": round(p.pos_y, 2), "ph": p.ph} for p in s.players.values()]}
+                    "yaw": p.yaw, "pitch": p.pitch, "pos_x": round(p.pos_x, 2), "pos_y": round(p.pos_y, 2),
+                    "lat": p.pose_lat, "lng": p.pose_lng, "pose_updated_at": p.pose_updated_at, "ph": p.ph} for p in s.players.values()]}
         if s.mode == "bomb":
             snap["bomb_state"] = s.bomb_state()
         return snap
@@ -285,7 +334,30 @@ class Room:
         s.state, s.ends, s.wave, s.drones = "COUNTDOWN", time.time() + 3, 0, []
         s.dirty = True
 
+    async def _upgrade_spots_from_overpass(s, anchor: dict, round_num: int):
+        try:
+            osm_spots = await asyncio.wait_for(
+                asyncio.to_thread(fetch_road_center_spots, anchor, round_num),
+                timeout=2.2,
+            )
+            if (
+                s.mode == "bomb"
+                and s.round_number == round_num
+                and s.bomb_status == "unplanted"
+                and s.planter_id is None
+                and isinstance(osm_spots, list)
+                and len(osm_spots) >= 3
+            ):
+                s.spots = osm_spots
+                if s.spots and isinstance(s.spots[0].get("angle_deg"), (int, float)):
+                    s.site_yaw = round(((s.spots[0]["angle_deg"] + 180.0) % 360.0) - 180.0, 1)
+                s.dirty = True
+                await s.send_bomb_state()
+        except Exception:
+            pass
+
     async def start_bomb_round(s, now):
+        s._ensure_bomb_defaults()
         s.round_number += 1
         s.phase = "buy"
         s.phase_ends_at = now + BUY_SECONDS
@@ -298,14 +370,13 @@ class Room:
         s.defuser_id = None
         s.last_winner = None
         s.planted_spot = None
-        try:
-            s.spots = await asyncio.wait_for(
-                asyncio.to_thread(fetch_road_center_spots, s.anchor, s.round_number),
-                timeout=3.0,
-            )
-        except Exception:
-            s.spots = _fallback_road_spots(s.anchor, round_seed=s.round_number)
-        s.site_yaw = round(((s.spots[0]["angle_deg"] + 180.0) % 360.0) - 180.0, 1)
+        # Instant deterministic fallback so round start NEVER hangs; upgrade via Overpass in background.
+        s.spots = _fallback_road_spots(s.anchor, round_seed=s.round_number)
+        if s.spots and isinstance(s.spots[0].get("angle_deg"), (int, float)):
+            s.site_yaw = round(((s.spots[0]["angle_deg"] + 180.0) % 360.0) - 180.0, 1)
+        if s._spots_task and not s._spots_task.done():
+            s._spots_task.cancel()
+        s._spots_task = asyncio.create_task(s._upgrade_spots_from_overpass(dict(s.anchor), s.round_number))
         for p in s.players.values():
             p.hp, p.ammo, p.alive, p.killer_id, p.reload_at, p.respawn_at, p.shield = MAX_HP, MAX_AMMO, True, None, 0, 0, 0
             p.pos_x, p.pos_y = 0.0, 0.0
@@ -399,12 +470,7 @@ class Room:
                         # Channeling bomb plant (attackers only, strict 3.0s server-validated hold)
                         if s.bomb_status == "unplanted" and s.planter_id:
                             pl = s.players.get(s.planter_id)
-                            still_inside = False
-                            if pl:
-                                for sp in s.spots:
-                                    if math.hypot(pl.pos_x - sp["x"], pl.pos_y - sp["y"]) <= sp["radius_m"]:
-                                        still_inside = True
-                                        break
+                            still_inside = bool(pl and s._is_inside_spot(pl.pos_x, pl.pos_y))
                             if not pl or not pl.ws or not pl.alive or not pl.hp or pl.team != "attackers" or pl.pub != s.carrier_id or not still_inside:
                                 s.planter_id = None
                                 s.plant_progress = 0.0
@@ -467,7 +533,209 @@ class Room:
         if s.dirty or (s.state in ("COUNTDOWN", "PLAYING") and now - s.synced >= 1):
             await s.broadcast()
 
+    async def _handle_switch_team(s, pid, p, m):
+        if s.state != "LOBBY" or s.mode != "bomb" or s.started:
+            return
+        new_team = m.get("team")
+        if new_team not in ("attackers", "rescuers"):
+            return
+        tid = m.get("target_id")
+        target = None
+        if not tid or tid == p.pub or tid == pid:
+            target = p
+        elif pid == s.host:
+            target = s.players.get(tid) or next((pl for pl in s.players.values() if pl.pub == tid), None)
+        if target:
+            target.team = new_team
+            s.dirty = True
+
+    async def _handle_add_bot(s, pid, _p, m):
+        if pid != s.host or s.state != "LOBBY" or s.mode != "bomb" or s.started:
+            return
+        team = m.get("team")
+        if team in ("attackers", "rescuers") and len(s.players) < 16:
+            s.bot_seq += 1
+            bot_key = f"bot_{uuid.uuid4().hex[:10]}"
+            bot_color = "amber" if team == "attackers" else "cyan"
+            s.players[bot_key] = Player(f"Bot {s.bot_seq}", bot_color, is_bot=True, team=team)
+            s.dirty = True
+
+    async def _handle_remove_bot(s, pid, _p, m):
+        if pid != s.host or s.state != "LOBBY" or s.mode != "bomb" or s.started:
+            return
+        bid = m.get("bot_id") or m.get("target_id")
+        if not bid:
+            return
+        key = bid if bid in s.players and s.players[bid].is_bot else next(
+            (k for k, pl in s.players.items() if pl.is_bot and pl.pub == bid), None
+        )
+        if key:
+            del s.players[key]
+            s.dirty = True
+
+    async def _handle_start_bomb_match(s, pid, _p, m):
+        if pid != s.host or s.state != "LOBBY" or s.mode != "bomb" or s.started:
+            return
+        anc = m.get("anchor")
+        if isinstance(anc, dict):
+            lat, lng = anc.get("lat"), anc.get("lng")
+            if (isinstance(lat, (int, float)) and isinstance(lng, (int, float))
+                    and math.isfinite(lat) and math.isfinite(lng)
+                    and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+                s.anchor = {"lat": round(float(lat), 7), "lng": round(float(lng), 7)}
+        s.start_bomb_match(m.get("duration", s.duration))
+
+    async def _handle_bomb_plant(s, pid, p, m, active: bool, now: float):
+        if s.mode != "bomb":
+            return
+        s._ensure_bomb_defaults()
+        if not active:
+            if s.planter_id == pid:
+                s.planter_id = None
+                s.plant_progress = 0.0
+                s.plant_started_at = 0.0
+                s.dirty = True
+            await s.send_bomb_state()
+            return
+        if s.phase != "live" or s.bomb_status != "unplanted":
+            return
+        if p.pub != s.carrier_id:
+            await s.send(p, {"type": "bomb_error", "message": "Only the bomb carrier can plant"})
+            return
+        if not p.alive or p.hp <= 0:
+            await s.send(p, {"type": "bomb_error", "message": "Eliminated players cannot plant"})
+            return
+        if isinstance(m.get("lat"), (int, float)) and isinstance(m.get("lng"), (int, float)):
+            p.pos_x, p.pos_y = latlng_to_meters(s.anchor["lat"], s.anchor["lng"], float(m["lat"]), float(m["lng"]))
+        elif isinstance(m.get("x"), (int, float)) and isinstance(m.get("y"), (int, float)):
+            p.pos_x = float(m["x"])
+            p.pos_y = float(m["y"])
+        inside_spot = s._is_inside_spot(p.pos_x, p.pos_y)
+        if not inside_spot:
+            s.planter_id = None
+            s.plant_progress = 0.0
+            s.plant_started_at = 0.0
+            await s.send(p, {"type": "bomb_error", "message": "Must be inside spot A, B, or C"})
+            return
+        if s.planter_id != pid or s.plant_started_at <= 0:
+            s.plant_started_at = now
+            s.plant_progress = 0.0
+        s.planter_id = pid
+        s.planted_spot = inside_spot
+        s.dirty = True
+        await s.send_bomb_state()
+
+    async def _handle_bomb_defuse(s, pid, p, m):
+        if s.mode != "bomb" or not (s.state == "PLAYING" and p.hp > 0 and p.alive):
+            return
+        s._ensure_bomb_defaults()
+        active = bool(m.get("active", True))
+        if active and s.phase == "live" and s.bomb_status == "planted" and p.team == "rescuers":
+            s.defuser_id = pid
+            s.dirty = True
+        elif not active and s.defuser_id == pid:
+            s.defuser_id = None
+            s.defuse_progress = 0.0
+            s.dirty = True
+        await s.send_bomb_state()
+
+    async def _handle_hit(s, pid, p, m, now: float):
+        if not (s.state == "PLAYING" and p.hp > 0 and p.alive and s.mode in ("pvp", "bomb")):
+            return
+        if s.mode == "bomb" and s.phase != "live":
+            return
+        # Allow fire_hit directly when within weapon cooldown, or hit/hit_claim following fire.
+        is_direct = m.get("type") == "fire_hit"
+        weapon = m.get("weapon") if m.get("weapon") in WEAPONS else p.shot_weapon
+        spec = WEAPONS[weapon]
+        if is_direct:
+            if p.ammo <= 0 or p.reload_at or now - p.last_fire < p.last_cooldown:
+                return
+        elif now - p.shot >= 0.5:
+            return
+        target_id = m.get("target_id")
+        if not isinstance(target_id, str) or not target_id:
+            return
+        # Strict exact-ID lookup; abort on missing, self-hit, dead, offline (non-bot), or friendly fire.
+        t = s.players.get(target_id)
+        if t is None:
+            t = next((pl for pl in s.players.values() if pl.pub == target_id), None)
+        if t is None or t is p or t.pub == p.pub or (not t.is_bot and not t.ws) or not t.hp or not t.alive or t.shield > now:
+            return
+        if s.is_ally(p, t):
+            p.shot = 0
+            await s.send(p, {"type": "friendly_fire", "target_id": t.pub})
+            return
+        if is_direct:
+            p.ammo -= 1
+            p.last_fire = now
+            p.shot_weapon = weapon
+            p.last_cooldown = spec["cooldown"]
+        # Update shooter pose if provided on fire_hit.
+        sp = m.get("shooter_pose")
+        if isinstance(sp, dict):
+            slat, slng, syaw = sp.get("lat"), sp.get("lng"), sp.get("yaw")
+            if (isinstance(slat, (int, float)) and isinstance(slng, (int, float))
+                    and math.isfinite(slat) and math.isfinite(slng)
+                    and -90.0 <= slat <= 90.0 and -180.0 <= slng <= 180.0):
+                p.pose_lat = round(float(slat), 7)
+                p.pose_lng = round(float(slng), 7)
+                p.pose_updated_at = now
+            if isinstance(syaw, (int, float)) and math.isfinite(syaw):
+                p.yaw = round(float(syaw), 1)
+        zone = "head" if m.get("zone") == "head" else "body"
+        raw_dist = m.get("client_distance_m", m.get("distance_m"))
+        if isinstance(raw_dist, (int, float)) and math.isfinite(raw_dist):
+            client_dist_m = max(1.0, min(100.0, float(raw_dist)))
+        else:
+            client_dist_m = 10.0
+        # Verify distance against server-stored GPS poses when both are recent.
+        shooter_has_gps = p.pose_lat is not None and p.pose_lng is not None and (now - p.pose_updated_at) <= 30.0
+        target_has_gps = t.pose_lat is not None and t.pose_lng is not None and (now - t.pose_updated_at) <= 30.0
+        if shooter_has_gps and target_has_gps:
+            server_dist_m = haversine_m(p.pose_lat, p.pose_lng, t.pose_lat, t.pose_lng)
+            tolerance = max(6.0, 0.4 * server_dist_m)
+            if abs(server_dist_m - client_dist_m) > tolerance:
+                p.shot = 0
+                await s.send(p, {
+                    "type": "hit_rejected",
+                    "reason": "distance_mismatch",
+                    "shot_seq": m.get("shot_seq"),
+                    "server_dist_m": round(server_dist_m, 1),
+                    "client_distance_m": round(client_dist_m, 1),
+                })
+                return
+            dist_m = max(1.0, min(100.0, server_dist_m))
+        else:
+            dist_m = client_dist_m
+        if weapon == "pistol":
+            dmg = pistol_range_damage(dist_m)
+        else:
+            dmg = spec["head_damage"] if zone == "head" else spec["body_damage"]
+        p.shot = 0
+        s.damage(t, dmg, killer_id=p.pub)
+        s.dirty = True
+        hit_event = {
+            "type": "hit",
+            "event_id": uuid.uuid4().hex[:12],
+            "shot_seq": m.get("shot_seq"),
+            "shooter_id": p.pub,
+            "target_id": t.pub,
+            "killer_id": p.pub if not t.alive else None,
+            "weapon": weapon,
+            "zone": zone,
+            "distance_m": round(dist_m, 1),
+            "damage": dmg,
+            "target_hp": t.hp,
+            "target_alive": t.alive,
+        }
+        await asyncio.gather(*(s.send(pl, hit_event) for pl in s.online()))
+        if not t.is_bot:
+            await s.send(t, {"type": "damaged", "from": p.pub, "weapon": weapon, "zone": zone, "damage": dmg})
+
     async def handle(s, pid, p, m):
+        if not isinstance(m, dict):
+            return
         a, now = m.get("type"), time.time()
         alive = s.state == "PLAYING" and p.hp > 0 and p.alive
         if a == "ping":
@@ -476,36 +744,12 @@ class Room:
             p.color, s.dirty = m["color"], True
         elif a == "start_match" and ((s.state == "LOBBY" and pid == s.host) or s.state == "RESULTS"):
             s.start(m.get("mode", s.mode), int(m.get("duration", s.duration))); s.dirty = True
-        elif a == "switch_team" and s.state == "LOBBY" and s.mode == "bomb" and not s.started:
-            new_team = m.get("team")
-            if new_team in ("attackers", "rescuers"):
-                tid = m.get("target_id")
-                target = None
-                if not tid or tid == p.pub or tid == pid:
-                    target = p
-                elif pid == s.host:
-                    target = s.players.get(tid) or next((pl for pl in s.players.values() if pl.pub == tid), None)
-                if target:
-                    target.team = new_team
-                    s.dirty = True
-        elif a == "add_bot" and pid == s.host and s.state == "LOBBY" and s.mode == "bomb" and not s.started:
-            team = m.get("team")
-            if team in ("attackers", "rescuers") and len(s.players) < 16:
-                s.bot_seq += 1
-                bot_key = f"bot_{uuid.uuid4().hex[:10]}"
-                bot_color = "amber" if team == "attackers" else "cyan"
-                bot_name = f"Bot {s.bot_seq}"
-                s.players[bot_key] = Player(bot_name, bot_color, is_bot=True, team=team)
-                s.dirty = True
-        elif a == "remove_bot" and pid == s.host and s.state == "LOBBY" and s.mode == "bomb" and not s.started:
-            bid = m.get("bot_id") or m.get("target_id")
-            if bid:
-                key = bid if bid in s.players and s.players[bid].is_bot else next(
-                    (k for k, pl in s.players.items() if pl.is_bot and pl.pub == bid), None
-                )
-                if key:
-                    del s.players[key]
-                    s.dirty = True
+        elif a == "switch_team":
+            await s._handle_switch_team(pid, p, m)
+        elif a == "add_bot":
+            await s._handle_add_bot(pid, p, m)
+        elif a == "remove_bot":
+            await s._handle_remove_bot(pid, p, m)
         elif a == "set_anchor" and pid == s.host and s.mode == "bomb":
             lat, lng = m.get("lat"), m.get("lng")
             if (isinstance(lat, (int, float)) and isinstance(lng, (int, float))
@@ -514,69 +758,16 @@ class Room:
                 s.anchor = {"lat": round(float(lat), 7), "lng": round(float(lng), 7)}
                 s.dirty = True
                 await s.send_bomb_state()
-        elif a == "start_bomb_match" and pid == s.host and s.state == "LOBBY" and s.mode == "bomb" and not s.started:
-            anc = m.get("anchor")
-            if isinstance(anc, dict):
-                lat, lng = anc.get("lat"), anc.get("lng")
-                if (isinstance(lat, (int, float)) and isinstance(lng, (int, float))
-                        and math.isfinite(lat) and math.isfinite(lng)
-                        and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
-                    s.anchor = {"lat": round(float(lat), 7), "lng": round(float(lng), 7)}
-            s.start_bomb_match(m.get("duration", s.duration))
-        elif a in ("bomb_plant", "bomb_plant_start", "bomb_plant_cancel") and s.mode == "bomb":
-            active = False if a == "bomb_plant_cancel" else True if a == "bomb_plant_start" else bool(m.get("active", True))
-            if not active:
-                if s.planter_id == pid:
-                    s.planter_id = None
-                    s.plant_progress = 0.0
-                    s.plant_started_at = 0.0
-                    s.dirty = True
-                await s.send_bomb_state()
-                return
-            if s.phase != "live" or s.bomb_status != "unplanted":
-                return
-            # (a) Strict carrier check
-            if p.pub != s.carrier_id:
-                await s.send(p, {"type": "bomb_error", "message": "Only the bomb carrier can plant"})
-                return
-            # (b) Strict alive check
-            if not p.alive or p.hp <= 0:
-                await s.send(p, {"type": "bomb_error", "message": "Eliminated players cannot plant"})
-                return
-            # (c) Strict spot distance check (must be inside spot A, B, or C radius)
-            if isinstance(m.get("lat"), (int, float)) and isinstance(m.get("lng"), (int, float)):
-                p.pos_x, p.pos_y = latlng_to_meters(s.anchor["lat"], s.anchor["lng"], float(m["lat"]), float(m["lng"]))
-            elif isinstance(m.get("x"), (int, float)) and isinstance(m.get("y"), (int, float)):
-                p.pos_x = float(m["x"])
-                p.pos_y = float(m["y"])
-            inside_spot = None
-            for sp in s.spots:
-                if math.hypot(p.pos_x - sp["x"], p.pos_y - sp["y"]) <= sp["radius_m"]:
-                    inside_spot = sp["id"]
-                    break
-            if not inside_spot:
-                s.planter_id = None
-                s.plant_progress = 0.0
-                s.plant_started_at = 0.0
-                await s.send(p, {"type": "bomb_error", "message": "Must be inside spot A, B, or C"})
-                return
-            if s.planter_id != pid or s.plant_started_at <= 0:
-                s.plant_started_at = now
-                s.plant_progress = 0.0
-            s.planter_id = pid
-            s.planted_spot = inside_spot
-            s.dirty = True
-            await s.send_bomb_state()
-        elif a == "bomb_defuse" and alive and s.mode == "bomb":
-            active = bool(m.get("active", True))
-            if active and s.phase == "live" and s.bomb_status == "planted" and p.team == "rescuers":
-                s.defuser_id = pid
-                s.dirty = True
-            elif not active and s.defuser_id == pid:
-                s.defuser_id = None
-                s.defuse_progress = 0.0
-                s.dirty = True
-            await s.send_bomb_state()
+        elif a == "start_bomb_match":
+            await s._handle_start_bomb_match(pid, p, m)
+        elif a == "bomb_plant_start":
+            await s._handle_bomb_plant(pid, p, m, active=True, now=now)
+        elif a == "bomb_plant_cancel":
+            await s._handle_bomb_plant(pid, p, m, active=False, now=now)
+        elif a == "bomb_plant":
+            await s._handle_bomb_plant(pid, p, m, active=bool(m.get("active", True)), now=now)
+        elif a == "bomb_defuse":
+            await s._handle_bomb_defuse(pid, p, m)
         elif a == "pose":
             if isinstance(m.get("yaw"), (int, float)) and math.isfinite(m["yaw"]):
                 p.yaw = round(float(m["yaw"]), 1)
@@ -586,6 +777,13 @@ class Room:
                 p.pos_x = round(float(m["x"]), 2)
             if isinstance(m.get("y"), (int, float)) and math.isfinite(m["y"]):
                 p.pos_y = round(float(m["y"]), 2)
+            lat, lng = m.get("lat"), m.get("lng")
+            if (isinstance(lat, (int, float)) and isinstance(lng, (int, float))
+                    and math.isfinite(lat) and math.isfinite(lng)
+                    and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+                p.pose_lat = round(float(lat), 7)
+                p.pose_lng = round(float(lng), 7)
+            p.pose_updated_at = now
         elif a == "fire" and alive:
             weapon = m.get("weapon") if m.get("weapon") in WEAPONS else "pistol"
             cd = WEAPONS[weapon]["cooldown"]
@@ -611,42 +809,8 @@ class Room:
                 if d["hp"] <= 0:
                     s.drones.remove(d); p.score += 90
                 await s.send(p, {"type": "hit"})
-        elif a == "hit_claim" and alive and s.mode in ("pvp", "bomb") and now - p.shot < 0.5:
-            if s.mode == "bomb" and s.phase != "live":
-                return
-            weapon = m.get("weapon") if m.get("weapon") in WEAPONS else p.shot_weapon
-            spec = WEAPONS[weapon]
-            zone = "head" if m.get("zone") == "head" else "body"
-            target_id = m.get("target_id")
-            if not target_id:
-                return
-            t = s.players.get(target_id) or next((pl for pl in s.players.values() if pl.pub == target_id), None)
-            if t is None or t is p or (not t.is_bot and not t.ws) or not t.hp or not t.alive or t.shield > now:
-                return
-            # Friendly Fire Protection: matching team = safe non-damaging event.
-            if s.is_ally(p, t):
-                p.shot = 0
-                await s.send(p, {"type": "friendly_fire", "target_id": t.pub})
-                return
-            dmg = spec["head_damage"] if zone == "head" else spec["body_damage"]
-            delta = spec["head_score"] if zone == "head" else spec["body_score"]
-            p.shot = 0; s.damage(t, dmg, killer_id=p.pub); p.score += delta; s.dirty = True
-            hit_event = {
-                "type": "hit",
-                "shooter_id": p.pub,
-                "target_id": t.pub,
-                "killer_id": p.pub if not t.alive else None,
-                "weapon": weapon,
-                "zone": zone,
-                "points_delta": delta,
-                "damage": dmg,
-                "target_hp": t.hp,
-                "target_alive": t.alive,
-                "scores": {pl.pub: pl.score for pl in s.players.values()},
-            }
-            await asyncio.gather(*(s.send(pl, hit_event) for pl in s.online()))
-            if not t.is_bot:
-                await s.send(t, {"type": "damaged", "from": p.pub, "weapon": weapon, "zone": zone, "damage": dmg})
+        elif a in ("hit", "hit_claim", "fire_hit"):
+            await s._handle_hit(pid, p, m, now)
 
 class RoomManager:
     def __init__(s): s.rooms = {}

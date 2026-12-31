@@ -32,7 +32,7 @@ interface Shell { x: number; y: number; vx: number; vy: number; rot: number; vr:
 interface Smoke { x: number; y: number; vx: number; vy: number; r: number; life: number; maxLife: number; }
 interface Tracer { x1: number; y1: number; x2: number; y2: number; life: number; maxLife: number; sniper: boolean; color?: string; }
 interface FloatNum { x: number; y: number; text: string; color: string; born: number; dur: number; }
-interface PlayerTarget { id: string; friendly: boolean; x: number; bodyY: number; bodyW: number; bodyH: number; headY: number; headR: number; shield: boolean; }
+interface PlayerTarget { id: string; friendly: boolean; x: number; bodyY: number; bodyW: number; bodyH: number; headY: number; headR: number; shield: boolean; bearingErr: number; viewW: number; viewH: number; }
 
 interface SoloEnemy {
   id: number;
@@ -187,6 +187,14 @@ export default function ArenaCanvas(props: Props) {
     }
   };
 
+  const isBombEquipped =
+    bombEquipped &&
+    props.state.mode === "bomb" &&
+    props.state.bomb_state?.bomb_status === "unplanted" &&
+    props.state.bomb_state?.carrier_id === props.me.id &&
+    props.me.alive !== false &&
+    props.me.hp > 0;
+
   // Auto-unequip bomb slot once planted, eliminated, or no longer carrier.
   useEffect(() => {
     const bs = props.state.bomb_state;
@@ -199,6 +207,9 @@ export default function ArenaCanvas(props: Props) {
     if (!stillCarrier && bombEquipped) {
       cancelPlantHold();
       setBombEquipped(false);
+    }
+    if (!stillCarrier) {
+      cancelPlantHold();
     }
   }, [props.state.mode, props.state.bomb_state?.bomb_status, props.state.bomb_state?.carrier_id, props.me.id, props.me.alive, props.me.hp, bombEquipped]);
 
@@ -263,6 +274,7 @@ export default function ArenaCanvas(props: Props) {
   const zoneRef = useRef<HitZone>("body");
   const lastZoneCheck = useRef(0);
   const playerPos = useRef({ x: 0, y: 0 });
+  const playerGeo = useRef<{ lat: number; lng: number } | null>(null);
   const zoomCur = useRef(1);
   const holdTimer = useRef<number | null>(null);
   const modalRef = useRef(false);
@@ -291,6 +303,7 @@ export default function ArenaCanvas(props: Props) {
     tracers: [] as Tracer[],
   });
   const seenHitId = useRef("");
+  const shotSeqRef = useRef(0);
   const anchorSentRef = useRef(false);
   useEffect(() => { fx.current.ammo = props.me.ammo; }, [props.me]);
   useEffect(() => { saveSettings(settings); }, [settings]);
@@ -304,6 +317,7 @@ export default function ArenaCanvas(props: Props) {
       pos => {
         const { latitude, longitude } = pos.coords;
         if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
+          playerGeo.current = { lat: latitude, lng: longitude };
           live.current.send({ type: "set_anchor", lat: latitude, lng: longitude });
         }
       },
@@ -334,7 +348,7 @@ export default function ArenaCanvas(props: Props) {
     friendlyTimer.current = window.setTimeout(() => setFriendlyMsg(null), 1100);
   };
 
-  // Spawn one floating raw signed number (+5, +20, -30, -60) per unique hit event id.
+  // Spawn one bare floating damage number (-15, -10, etc.) over the red hit flash — no points pop-ups.
   useEffect(() => {
     const h = props.lastHit;
     if (!h || h.id === seenHitId.current) return;
@@ -342,21 +356,20 @@ export default function ArenaCanvas(props: Props) {
     const now = performance.now();
     fx.current.targetFlash[h.target_id] = now + 260;
 
-    if (h.shooter_id === props.me.id) {
+    if (h.shooter_id === props.me.id && h.damage > 0) {
       const c = canvas.current;
       const cx = (c?.clientWidth ?? window.innerWidth) / 2;
       const cy = (c?.clientHeight ?? window.innerHeight) / 2;
       const pt = fx.current.playerTargets.find(t => t.id === h.target_id);
       const sx = pt ? pt.x : cx;
       const sy = pt ? (h.zone === "head" ? pt.headY - pt.headR : pt.bodyY - 12) : cy - 26;
-      const sign = h.points_delta >= 0 ? "+" : "";
       fx.current.floats.push({
-        x: sx + (Math.random() - 0.5) * 16,
+        x: sx + (Math.random() - 0.5) * 14,
         y: sy,
-        text: `${sign}${h.points_delta}`,
-        color: h.points_delta >= 0 ? "#34d399" : "#f43f5e",
+        text: `-${h.damage}`,
+        color: "#f43f5e",
         born: now,
-        dur: 900,
+        dur: 850,
       });
     }
   }, [props.lastHit, props.me.id]);
@@ -590,7 +603,7 @@ export default function ArenaCanvas(props: Props) {
           const bodyH = unit * 1.45;
           const headR = unit * 0.34;
           const headY = bodyY - bodyH * 0.5 - headR * 0.85;
-          fx.current.playerTargets.push({ id: pl.id, friendly, x, bodyY, bodyW, bodyH, headY, headR, shield: pl.shield });
+          fx.current.playerTargets.push({ id: pl.id, friendly, x, bodyY, bodyW, bodyH, headY, headR, shield: pl.shield, bearingErr: Math.abs(dy), viewW: w, viewH: h });
 
           const col = HEX[pl.color];
           const isLocked = !friendly && lockedTargetRef.current?.id === pl.id;
@@ -656,6 +669,7 @@ export default function ArenaCanvas(props: Props) {
           pitch: Math.round(a.pitch * 10) / 10,
           x: playerPos.current.x,
           y: playerPos.current.y,
+          ...(playerGeo.current ? { lat: playerGeo.current.lat, lng: playerGeo.current.lng } : {}),
         });
       }
       if (now - lastZoneCheck.current > 120) {
@@ -1018,10 +1032,10 @@ export default function ArenaCanvas(props: Props) {
           fx.current.floats.push({
             x: hitProj.x + (Math.random() - 0.5) * 14,
             y: hitZone === "head" ? hitProj.headY - hitProj.headR : hitProj.bodyY - 12,
-            text: `${delta >= 0 ? "+" : ""}${delta}`,
-            color: delta >= 0 ? "#34d399" : "#f43f5e",
+            text: `-${dmg}`,
+            color: "#f43f5e",
             born: now,
-            dur: 900,
+            dur: 850,
           });
           if (en.hp <= 0) {
             soloEnemiesRef.current = soloEnemiesRef.current.filter(e => e.id !== en.id);
@@ -1034,31 +1048,89 @@ export default function ArenaCanvas(props: Props) {
         }
       }
     } else {
-      // PvP: check friendly fire first!
-      let directTarget: PlayerTarget | null = null;
-      let zone: HitZone = zoneRef.current;
-      for (const pt of fx.current.playerTargets) {
-        if (Math.hypot(cx - pt.x, cy - pt.headY) <= pt.headR) {
-          directTarget = pt; zone = "head"; break;
+      // Strict Reticle + Bearing + Pose Verification — No Phantom Hits:
+      // Only select target_id when reticle center (normalized 0..1) is inside/overlapping
+      // that opponent's body/head box AND within angular bearing tolerance (<= 22 deg).
+      // Disambiguate overlapping opponents using bearing error + reticle error + distance consistency.
+      const MAX_BEARING_ERR = 22.0;
+      const nx = cx / Math.max(1, canvas.current!.clientWidth);
+      const ny = cy / Math.max(1, canvas.current!.clientHeight);
+      const haversineM = (lat1: number, lng1: number, lat2: number, lng2: number) => {
+        const R = 6371000;
+        const p1 = (lat1 * Math.PI) / 180;
+        const p2 = (lat2 * Math.PI) / 180;
+        const dp = ((lat2 - lat1) * Math.PI) / 180;
+        const dl = ((lng2 - lng1) * Math.PI) / 180;
+        const h = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+        return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+      };
+      const estimateDist = (pl?: Player): number => {
+        if (!pl) return 10.0;
+        if (playerGeo.current && typeof pl.lat === "number" && typeof pl.lng === "number") {
+          const g = haversineM(playerGeo.current.lat, playerGeo.current.lng, pl.lat, pl.lng);
+          if (Number.isFinite(g) && g > 0.1) return Math.max(1.0, Math.min(100.0, Math.round(g * 10) / 10));
         }
-        if (Math.abs(cx - pt.x) <= pt.bodyW / 2 && Math.abs(cy - pt.bodyY) <= pt.bodyH / 2) {
-          directTarget = pt; zone = "body"; break;
+        if (typeof pl.pos_x === "number" && typeof pl.pos_y === "number") {
+          const d = Math.hypot(playerPos.current.x - pl.pos_x, playerPos.current.y - pl.pos_y);
+          if (Number.isFinite(d) && d > 0.1) return Math.max(1.0, Math.min(100.0, Math.round(d * 10) / 10));
+        }
+        return 10.0;
+      };
+
+      let bestTarget: PlayerTarget | null = null;
+      let bestZone: HitZone = "body";
+      let bestDistM = 10.0;
+      let bestScore = Infinity;
+      for (const pt of fx.current.playerTargets) {
+        if (pt.bearingErr > MAX_BEARING_ERR) continue;
+        const vw = Math.max(1, pt.viewW);
+        const vh = Math.max(1, pt.viewH);
+        const ntx = pt.x / vw;
+        const nHeadY = pt.headY / vh;
+        const nHeadR = pt.headR / Math.min(vw, vh);
+        const nBodyY = pt.bodyY / vh;
+        const nBodyHW = (pt.bodyW / 2) / vw;
+        const nBodyHH = (pt.bodyH / 2) / vh;
+        const headErr = Math.hypot(nx - ntx, ny - nHeadY);
+        const inHead = headErr <= nHeadR;
+        const inBody = Math.abs(nx - ntx) <= nBodyHW && Math.abs(ny - nBodyY) <= nBodyHH;
+        if (!inHead && !inBody) continue;
+        const pl = state.players.find(p => p.id === pt.id);
+        const distM = estimateDist(pl);
+        const reticleErr = inHead ? headErr : Math.hypot(nx - ntx, ny - nBodyY);
+        // Combined disambiguation score: reticle overlap + angular bearing error + closer distance preference.
+        const score = reticleErr * 100 + pt.bearingErr * 1.5 + distM * 0.15;
+        if (score < bestScore) {
+          bestScore = score;
+          bestTarget = pt;
+          bestZone = inHead ? "head" : "body";
+          bestDistM = distM;
         }
       }
-      if (directTarget?.friendly) {
+      if (bestTarget?.friendly) {
         showFriendlyWarning("ALLY • NO DAMAGE");
         return;
       }
 
-      let targetId = directTarget?.id;
-      if (!targetId && lockedTargetRef.current) {
-        targetId = lockedTargetRef.current.id;
-        const visionZone = video.current ? sampleZone(video.current, off.current, me.color, zoomCur.current) : null;
-        if (visionZone) zone = visionZone;
-      }
-      send({ type: "fire", weapon: wep, ...(targetId ? { target_id: targetId, zone } : {}) });
-      if (targetId) {
-        send({ type: "hit_claim", target_id: targetId, weapon: wep, zone });
+      const shotSeq = ++shotSeqRef.current;
+      if (bestTarget) {
+        send({
+          type: "fire_hit",
+          shooter_id: me.id,
+          target_id: bestTarget.id,
+          weapon: wep,
+          zone: bestZone,
+          client_distance_m: bestDistM,
+          shooter_pose: {
+            lat: playerGeo.current?.lat ?? null,
+            lng: playerGeo.current?.lng ?? null,
+            yaw: Math.round(props.aim.current.yaw * 10) / 10,
+          },
+          shot_seq: shotSeq,
+        });
+      } else {
+        // Missed shot (empty wall/sky/ground): consume ammo & cooldown without any target_id.
+        send({ type: "fire", weapon: wep, shot_seq: shotSeq });
       }
     }
   };
@@ -1128,13 +1200,8 @@ export default function ArenaCanvas(props: Props) {
   const moveControl = (id: ControlId, pos: BtnPos) => setSettings(s => ({ ...s, layout: { ...s.layout, [id]: pos } }));
   const resetLayout = () => setSettings(s => ({ ...s, layout: DEFAULT_LAYOUT }));
 
-  const lastHitSummary = (() => {
-    const h = props.lastHit;
-    if (!h) return null;
-    const tName = props.state.players.find(pl => pl.id === h.target_id)?.name ?? "Player";
-    const sign = h.points_delta >= 0 ? "+" : "";
-    return `${tName} -${h.damage} HP • ${sign}${h.points_delta}`;
-  })();
+  // Damage-only display on hit (no hit-point feed text).
+  const lastHitSummary: string | null = null;
 
   const bombSpots = props.state.mode === "bomb" ? props.state.bomb_state?.spots ?? [] : [];
   let insideSpot: "A" | "B" | "C" | null = null;
@@ -1246,7 +1313,8 @@ export default function ArenaCanvas(props: Props) {
         editing={editing}
         weapon={weapon}
         ownedWeapons={props.armory.owned}
-        bombEquipped={bombEquipped}
+        bombEquipped={isBombEquipped}
+        isBombEquipped={isBombEquipped}
         plantHoldProgress={plantHoldProgress}
         soloWave={soloWave}
         soloScore={soloScore}

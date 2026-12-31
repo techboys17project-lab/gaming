@@ -49,7 +49,7 @@ function parseBombState(raw: any): BombState | undefined {
     last_winner,
     site_yaw: Number(raw.site_yaw) || 0,
     site_pitch: Number(raw.site_pitch) || 0,
-    radius_meters: Number(raw.radius_meters) || 50,
+    radius_meters: Number(raw.radius_meters) || 30,
     ...(anchor ? { anchor } : {}),
     spots,
     planted_spot: raw.planted_spot === "A" || raw.planted_spot === "B" || raw.planted_spot === "C" ? raw.planted_spot : null,
@@ -93,7 +93,10 @@ export class Net {
   private timer?: number;
   private tries = 0;
   private hitSeq = 0;
+  private seenHitIds = new Set<string>();
+  private seenHitOrder: string[] = [];
   private closed = false;
+  private hadOpen = false;
 
   constructor(
     private code: string,
@@ -104,50 +107,102 @@ export class Net {
     this.connect();
   }
 
+  private rememberHit(id: string): boolean {
+    if (this.seenHitIds.has(id)) return false;
+    this.seenHitIds.add(id);
+    this.seenHitOrder.push(id);
+    if (this.seenHitOrder.length > 200) {
+      const oldest = this.seenHitOrder.shift();
+      if (oldest) this.seenHitIds.delete(oldest);
+    }
+    return true;
+  }
+
+  private normalizeMode(raw: any): Mode {
+    return raw === "bomb" || raw === "pvp" || raw === "coop" ? raw : "coop";
+  }
+
   private connect() {
     const ws = (this.ws = new WebSocket(buildWsUrl(this.code, this.query())));
     ws.onopen = () => {
+      const isReconnect = this.hadOpen;
+      this.hadOpen = true;
       this.tries = 0;
       this.onStatus("");
+      if (isReconnect) {
+        this.send({ type: "ping" });
+      }
       this.ping = window.setInterval(() => this.send({ type: "ping" }), 15000);
     };
     ws.onmessage = e => {
-      const msg = JSON.parse(e.data);
-      if (msg?.type === "state") {
-        const players = Array.isArray(msg.players)
-          ? msg.players.map((pl: any) => ({
-              ...pl,
-              team: pl.team === "attackers" || pl.team === "rescuers" ? pl.team : undefined,
-              alive: typeof pl.alive === "boolean" ? pl.alive : pl.hp > 0,
-              killer_id: typeof pl.killer_id === "string" && pl.killer_id ? pl.killer_id : null,
-              yaw: typeof pl.yaw === "number" ? pl.yaw : 0,
-              pitch: typeof pl.pitch === "number" ? pl.pitch : 0,
-              pos_x: typeof pl.pos_x === "number" ? pl.pos_x : 0,
-              pos_y: typeof pl.pos_y === "number" ? pl.pos_y : 0,
-            }))
-          : [];
-        const bomb_state = parseBombState(msg.bomb_state);
-        this.onMsg({ ...msg, players, ...(bomb_state ? { bomb_state } : {}) });
+      let msg: any;
+      try {
+        msg = JSON.parse(e.data);
+      } catch {
         return;
       }
-      if (msg?.type === "bomb_state" || msg?.type === "bomb_planted" || msg?.type === "welcome") {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "state") {
+        const mode = this.normalizeMode(msg.mode);
+        const players = Array.isArray(msg.players)
+          ? msg.players.map((pl: any) => ({
+              id: String(pl?.id ?? ""),
+              name: String(pl?.name ?? "Player"),
+              color: ["cyan", "magenta", "amber", "lime"].includes(pl?.color) ? pl.color : "cyan",
+              team: pl?.team === "attackers" || pl?.team === "rescuers" ? pl.team : undefined,
+              is_bot: Boolean(pl?.is_bot),
+              hp: typeof pl?.hp === "number" ? pl.hp : 0,
+              alive: typeof pl?.alive === "boolean" ? pl.alive : (Number(pl?.hp) || 0) > 0,
+              killer_id: typeof pl?.killer_id === "string" && pl.killer_id ? pl.killer_id : null,
+              ammo: typeof pl?.ammo === "number" ? pl.ammo : 0,
+              score: typeof pl?.score === "number" ? pl.score : 0,
+              coins: typeof pl?.coins === "number" ? pl.coins : 0,
+              online: Boolean(pl?.online || pl?.is_bot),
+              reloading: Boolean(pl?.reloading),
+              shield: Boolean(pl?.shield),
+              yaw: typeof pl?.yaw === "number" && Number.isFinite(pl.yaw) ? pl.yaw : 0,
+              pitch: typeof pl?.pitch === "number" && Number.isFinite(pl.pitch) ? pl.pitch : 0,
+              pos_x: typeof pl?.pos_x === "number" && Number.isFinite(pl.pos_x) ? pl.pos_x : 0,
+              pos_y: typeof pl?.pos_y === "number" && Number.isFinite(pl.pos_y) ? pl.pos_y : 0,
+              lat: typeof pl?.lat === "number" && Number.isFinite(pl.lat) ? pl.lat : null,
+              lng: typeof pl?.lng === "number" && Number.isFinite(pl.lng) ? pl.lng : null,
+              pose_updated_at: typeof pl?.pose_updated_at === "number" ? pl.pose_updated_at : 0,
+              ph: typeof pl?.ph === "number" ? pl.ph : 0,
+            }))
+          : [];
+        const bomb_state = mode === "bomb" ? parseBombState(msg.bomb_state) : undefined;
+        this.onMsg({
+          ...msg,
+          mode,
+          players,
+          drones: mode === "coop" && Array.isArray(msg.drones) ? msg.drones : [],
+          bomb_state,
+        });
+        return;
+      }
+      if (msg.type === "bomb_state" || msg.type === "bomb_planted" || msg.type === "welcome") {
         const bomb_state = parseBombState(msg.bomb_state);
         this.onMsg({ ...msg, ...(bomb_state ? { bomb_state } : {}) });
         return;
       }
-      if (msg?.type === "hit" && typeof msg.points_delta === "number") {
+      if (msg.type === "hit" && typeof msg.damage === "number") {
+        const eventId =
+          typeof msg.event_id === "string" && msg.event_id
+            ? msg.event_id
+            : `${Date.now()}-${++this.hitSeq}`;
+        if (!this.rememberHit(eventId)) return;
         const hit: HitEvent = {
-          id: `${Date.now()}-${++this.hitSeq}`,
+          id: eventId,
           shooter_id: String(msg.shooter_id ?? ""),
           target_id: String(msg.target_id ?? ""),
           killer_id: typeof msg.killer_id === "string" && msg.killer_id ? msg.killer_id : null,
           weapon: (["pistol", "sniper", "burst", "plasma"].includes(msg.weapon) ? msg.weapon : "pistol") as Weapon,
           zone: msg.zone === "head" ? "head" : "body",
-          points_delta: msg.points_delta,
-          damage: typeof msg.damage === "number" ? msg.damage : 0,
+          ...(typeof msg.distance_m === "number" ? { distance_m: msg.distance_m } : {}),
+          ...(typeof msg.shot_seq === "number" ? { shot_seq: msg.shot_seq } : {}),
+          damage: msg.damage,
           target_hp: typeof msg.target_hp === "number" ? msg.target_hp : 0,
           ...(typeof msg.target_alive === "boolean" ? { target_alive: msg.target_alive } : {}),
-          scores: msg.scores && typeof msg.scores === "object" ? msg.scores : {},
         };
         this.onMsg({ ...msg, ...hit });
         return;
