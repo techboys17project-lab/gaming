@@ -13,8 +13,11 @@ export interface BombMapSite {
   radius_m: number;
 }
 
+export type BombMapMode = "uploaded_only" | "gps_anchored";
+
 export interface BombMapPack {
   id: string;
+  mapMode: BombMapMode;
   name: string;
   locationLabel: string;
   imageUrl: string;
@@ -157,6 +160,7 @@ export function enuFromAnchor(target: GeoPoint, anchor: GeoPoint = MAP_CONFIG.an
 
 export const PUDHERI_BOMB_MAP: BombMapPack = {
   id: "pudheri_periyapalaiyathu_30m",
+  mapMode: "uploaded_only",
   name: "OPERATION PUDHERI",
   locationLabel: "periyapalaiyathu amman, Pudheri (13.0846° N, 79.6283° E)",
   imageUrl: "/assets/pudheri-bomb-map.png",

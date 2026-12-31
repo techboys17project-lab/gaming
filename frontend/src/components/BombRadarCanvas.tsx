@@ -42,11 +42,12 @@ export default function BombRadarCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [sectorMode, setSectorMode] = useState(false); // false = zoomed 30m TACTICAL default, true = 150m SECTOR overview
   const size = 114;
-  const isWeakGps = Boolean(gpsStatus?.weak || (typeof me.accuracy_m === "number" && me.accuracy_m > 35));
-  const isStaleGps = Boolean(gpsStatus?.stale || me.gps_stale);
+  const isUploadedOnly = (bs.map_mode ?? PUDHERI_BOMB_MAP.mapMode) === "uploaded_only";
+  const isWeakGps = !isUploadedOnly && Boolean(gpsStatus?.weak || (typeof me.accuracy_m === "number" && me.accuracy_m > 35));
+  const isStaleGps = !isUploadedOnly && Boolean(gpsStatus?.stale || me.gps_stale);
   const accDisplay = gpsStatus?.acc ?? me.accuracy_m ?? null;
   const distDisplay = typeof me.distance_to_anchor_m === "number" ? me.distance_to_anchor_m : null;
-  const outOfPlayZone = !isWeakGps && !isStaleGps && me.in_play_zone === false;
+  const outOfPlayZone = !isUploadedOnly && !isWeakGps && !isStaleGps && me.in_play_zone === false;
 
   useEffect(() => {
     const c = canvasRef.current;
@@ -237,7 +238,7 @@ export default function BombRadarCanvas({
     for (const pl of radarPlayers) {
       const ally = pl.team === myTeam;
       const pImg =
-        typeof pl.lat === "number" && typeof pl.lng === "number"
+        !isUploadedOnly && typeof pl.lat === "number" && typeof pl.lng === "number"
           ? getPlayerMapPixel({ lat: pl.lat, lng: pl.lng }, { config: cfg })
           : localMetersToPixel(pl.pos_x ?? 0, -(pl.pos_y ?? 0), { config: cfg });
       const px = half - drawR + (pImg.x - sx0) * scaleToCanvas;
@@ -256,7 +257,7 @@ export default function BombRadarCanvas({
     // Local player / spectated teammate live blip + heading cone (clamped visually only at edge in 30m view)
     const activePlayer = spectating && spectateTarget ? spectateTarget : me;
     const selfImg =
-      typeof activePlayer.lat === "number" && typeof activePlayer.lng === "number"
+      !isUploadedOnly && typeof activePlayer.lat === "number" && typeof activePlayer.lng === "number"
         ? getPlayerMapPixel({ lat: activePlayer.lat, lng: activePlayer.lng }, { config: cfg })
         : localMetersToPixel(
             spectating && spectateTarget ? (spectateTarget.pos_x ?? 0) : (selfEnu?.x ?? me.pos_x ?? 0),
@@ -335,11 +336,13 @@ export default function BombRadarCanvas({
                 : "bg-emerald-950/85 text-emerald-200 ring-emerald-500/50"
         }`}
       >
-        {isWeakGps
-          ? `WEAK_GPS • ±${accDisplay !== null ? Math.round(accDisplay) : "?"}m`
-          : isStaleGps
-            ? "STALE_GPS"
-            : `${distDisplay !== null ? `${Math.round(distDisplay)}m` : "--"} • ±${accDisplay !== null ? Math.round(accDisplay) : "?"}m`}
+        {isUploadedOnly
+          ? `±${accDisplay !== null ? Math.round(accDisplay) : "?"}M • A/B READY`
+          : isWeakGps
+            ? `WEAK_GPS • ±${accDisplay !== null ? Math.round(accDisplay) : "?"}m`
+            : isStaleGps
+              ? "STALE_GPS"
+              : `${distDisplay !== null ? `${Math.round(distDisplay)}m` : "--"} • ±${accDisplay !== null ? Math.round(accDisplay) : "?"}m`}
       </div>
     </div>
   );

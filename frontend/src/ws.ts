@@ -40,6 +40,7 @@ function parseBombState(raw: any): BombState | undefined {
     started: Boolean(raw.started),
     combat_active: typeof raw.combat_active === "boolean" ? raw.combat_active : true,
     ...(typeof raw.map_id === "string" && raw.map_id ? { map_id: raw.map_id } : {}),
+    map_mode: raw.map_mode === "gps_anchored" ? "gps_anchored" : "uploaded_only",
     round_number: Number(raw.round_number) || 0,
     phase,
     phase_ends_at: Number(raw.phase_ends_at) || 0,

@@ -27,6 +27,7 @@ export interface BombState {
   started: boolean;
   combat_active?: boolean;
   map_id?: string;
+  map_mode?: "uploaded_only" | "gps_anchored";
   round_number: number;
   phase: BombPhase;
   phase_ends_at: number;

@@ -452,13 +452,15 @@ export default function HUD(p: Props) {
         </div>
       )}
 
-      {/* Bomb Mode: Carrier outside A/B prompt (PLANT button hidden until inside a spot) */}
+      {/* Bomb Mode: Carrier outside A/B prompt (uploaded_only shows clean A / B ZONE status instead of 8km GPS distance) */}
       {!editing && isCarrier && bs?.phase === "live" && !p.insideSpot && (
         <div
           className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-xs font-bold tracking-wide text-amber-200 [text-shadow:0_2px_8px_rgba(0,0,0,0.9)]"
           style={{ bottom: "max(8rem, calc(env(safe-area-inset-bottom) + 7rem))" }}
         >
-          Move to A/B to plant{p.nearestSpotDist !== null ? ` • ${Math.ceil(p.nearestSpotDist)}m` : ""}
+          {(bs.map_mode ?? "uploaded_only") === "uploaded_only"
+            ? "A / B ZONE • EQUIP BOMB TO PLANT"
+            : `Move to A/B to plant${p.nearestSpotDist !== null ? ` • ${Math.ceil(p.nearestSpotDist)}m` : ""}`}
         </div>
       )}
 
