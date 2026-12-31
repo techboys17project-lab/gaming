@@ -489,7 +489,8 @@ export default function ArenaCanvas(props: Props) {
           const scale = (1 / en.dist) * z;
           const img = en.kind === "robot" ? robotImg : zombieImg;
           const ready = img.complete && img.naturalWidth > 0;
-          const aspect = ready ? img.naturalWidth / img.naturalHeight : en.kind === "robot" ? 0.65 : 0.81;
+          if (!ready) continue;
+          const aspect = img.naturalWidth / img.naturalHeight;
           const sprH = Math.max(96, Math.min(w, h) * (en.kind === "robot" ? 0.34 : 0.28)) * scale;
           const sprW = sprH * aspect;
           const sway = en.kind === "zombie" ? Math.sin(t * 4.2 + en.ph) * 5 : Math.sin(t * 2.0 + en.ph) * 2;
@@ -515,12 +516,6 @@ export default function ArenaCanvas(props: Props) {
             }
             g.drawImage(img, x + sway - sprW / 2, topY, sprW, sprH);
             g.filter = "none";
-          } else {
-            g.fillStyle = en.kind === "robot" ? "rgba(34,211,238,0.35)" : "rgba(163,230,53,0.35)";
-            g.strokeStyle = flashed ? "#f43f5e" : en.kind === "robot" ? "#22d3ee" : "#a3e635";
-            g.lineWidth = 2.5;
-            g.fillRect(x + sway - bodyW / 2, topY, bodyW, sprH);
-            g.strokeRect(x + sway - bodyW / 2, topY, bodyW, sprH);
           }
           g.shadowBlur = 0;
 
@@ -611,43 +606,41 @@ export default function ArenaCanvas(props: Props) {
           const col = HEX[pl.color];
           const isLocked = !friendly && lockedTargetRef.current?.id === pl.id;
           const flashed = !friendly && (fx.current.targetFlash[pl.id] ?? 0) > now;
+          const markerCol = flashed ? "#f43f5e" : friendly ? "#34d399" : pl.shield ? "#38bdf8" : col;
+          // No toy/mannequin body shapes — show only minimal tactical overhead marker + thin HP bar.
+          // The invisible hitbox in playerTargets above remains active for exact hit verification.
           g.save();
-          if (friendly) {
-            g.setLineDash([5, 4]);
-            g.strokeStyle = "#34d399";
-            g.fillStyle = "rgba(16,185,129,0.16)";
-            g.lineWidth = 2;
-          } else {
-            g.strokeStyle = flashed ? "#f43f5e" : pl.shield ? "#38bdf8" : col;
-            g.fillStyle = flashed ? "rgba(244,63,94,0.45)" : isLocked ? "rgba(15,23,42,0.52)" : "rgba(2,6,23,0.42)";
-            g.shadowColor = g.strokeStyle;
-            g.shadowBlur = flashed ? 22 : isLocked ? 18 : 12;
-            g.lineWidth = isLocked ? 3.5 : 2.5;
+          if (flashed) {
+            g.fillStyle = "rgba(244,63,94,0.22)";
+            g.fillRect(x - bodyW / 2, headY - headR, bodyW, bodyH + headR * 2);
           }
-          g.beginPath();
-          g.roundRect(x - bodyW / 2, bodyY - bodyH / 2, bodyW, bodyH, unit * 0.22);
-          g.fill();
-          g.stroke();
-          g.beginPath();
-          g.arc(x, headY, headR, 0, Math.PI * 2);
-          g.fill();
-          g.stroke();
-          g.setLineDash([]);
-          g.shadowBlur = 0;
-
-          const barW = bodyW * 1.15;
+          const barW = Math.max(46, bodyW * 0.9);
           const barY = headY - headR - 14;
-          g.fillStyle = "rgba(15,23,42,0.8)";
-          g.fillRect(x - barW / 2, barY, barW, 5);
-          g.fillStyle = friendly ? "#34d399" : pl.shield ? "#38bdf8" : col;
-          g.fillRect(x - barW / 2, barY, barW * Math.max(0, Math.min(1, pl.hp / 100)), 5);
+          const tagY = barY - 12;
+          // Crisp small diamond indicator above target
+          g.fillStyle = markerCol;
+          g.beginPath();
+          g.moveTo(x, tagY - 7);
+          g.lineTo(x + (isLocked ? 5.5 : 4.5), tagY - 2);
+          g.lineTo(x, tagY + 3);
+          g.lineTo(x - (isLocked ? 5.5 : 4.5), tagY - 2);
+          g.closePath();
+          g.fill();
+          // Thin tactical HP bar
+          g.fillStyle = "rgba(2,6,23,0.78)";
+          g.fillRect(x - barW / 2, barY, barW, 4);
+          g.fillStyle = markerCol;
+          g.fillRect(x - barW / 2, barY, barW * Math.max(0, Math.min(1, pl.hp / 100)), 4);
+          // Minimal unboxed label
           g.fillStyle = friendly ? "#6ee7b7" : "#f8fafc";
-          g.font = "bold 12px system-ui";
+          g.font = "700 11px system-ui";
           g.textAlign = "center";
+          g.shadowColor = "rgba(0,0,0,0.85)";
+          g.shadowBlur = 4;
           g.fillText(
             friendly ? `${pl.name} [ALLY]` : `${pl.name}${pl.is_bot ? " [BOT]" : ""}${pl.shield ? " [SHD]" : ""}`,
             x,
-            barY - 4
+            barY - 5
           );
           g.restore();
         }
