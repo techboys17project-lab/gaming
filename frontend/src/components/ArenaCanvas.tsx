@@ -1378,6 +1378,7 @@ export default function ArenaCanvas(props: Props) {
     live.current.send({
       type: "bomb_plant_start",
       active: true,
+      ground_snapped: true,
       x: playerPos.current.x,
       y: playerPos.current.y,
       ...(playerGeo.current ? { lat: playerGeo.current.lat, lng: playerGeo.current.lng } : {}),

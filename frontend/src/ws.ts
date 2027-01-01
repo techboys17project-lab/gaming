@@ -47,6 +47,9 @@ function parseBombState(raw: any): BombState | undefined {
     staging_ends_at: Number(raw.staging_ends_at) || 0,
     staging_remaining_s: Number(raw.staging_remaining_s) || 0,
     spawn_radius_m: Number(raw.spawn_radius_m) || 10,
+    trial_walk_target_m: Number(raw.trial_walk_target_m) || 15,
+    attacker_trial_complete: Boolean(raw.attacker_trial_complete),
+    rescuer_trial_complete: Boolean(raw.rescuer_trial_complete),
     ...(raw.attacker_spawn && typeof raw.attacker_spawn.lat === "number" ? { attacker_spawn: raw.attacker_spawn } : {}),
     ...(raw.rescuer_spawn && typeof raw.rescuer_spawn.lat === "number" ? { rescuer_spawn: raw.rescuer_spawn } : {}),
     spawn_ready_all: Boolean(raw.spawn_ready_all),
@@ -213,6 +216,10 @@ export class Net {
                   ? pl.dist_to_spawn_m
                   : null,
               in_spawn: Boolean(pl?.in_spawn ?? pl?.is_bot),
+              trial_walked_m: typeof pl?.trial_walked_m === "number" && Number.isFinite(pl.trial_walked_m) ? pl.trial_walked_m : 0,
+              trial_target_m: typeof pl?.trial_target_m === "number" && Number.isFinite(pl.trial_target_m) ? pl.trial_target_m : 15,
+              in_trial_zone: Boolean(pl?.in_trial_zone ?? pl?.in_spawn ?? pl?.is_bot),
+              trial_ready: Boolean(pl?.trial_ready ?? pl?.is_bot),
               ready: Boolean(pl?.ready ?? pl?.is_bot),
               ph: typeof pl?.ph === "number" ? pl.ph : 0,
             }))

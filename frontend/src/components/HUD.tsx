@@ -341,13 +341,26 @@ export default function HUD(p: Props) {
                       ? `Move ${Math.ceil(me.dist_to_spawn_m)}m${mySpawnBearing !== null ? ` • ${mySpawnBearing}°` : ""} to spawn`
                       : "Waiting for GPS lock…"}
                 </span>
+                <span className="text-white/40">|</span>
+                <span className={(me.trial_walked_m ?? 0) >= (bs.trial_walk_target_m ?? 15) ? "text-emerald-300" : "text-amber-300"}>
+                  WALK {Math.round(me.trial_walked_m ?? 0)}/{Math.round(bs.trial_walk_target_m ?? 15)}m
+                </span>
+              </div>
+              <div className="flex items-center justify-center gap-3 text-[10px] font-black tracking-wider">
+                <span className={bs.attacker_trial_complete ? "text-emerald-300" : "text-rose-300"}>
+                  ATK {bs.attacker_trial_complete ? "✓ READY" : "PENDING"}
+                </span>
+                <span className="text-white/30">•</span>
+                <span className={bs.rescuer_trial_complete ? "text-emerald-300" : "text-cyan-300"}>
+                  RSC {bs.rescuer_trial_complete ? "✓ READY" : "PENDING"}
+                </span>
               </div>
               <div className="flex w-full flex-wrap items-center justify-center gap-2">
                 <button
-                  disabled={!me.in_spawn}
+                  disabled={!me.in_spawn || (me.trial_walked_m ?? 0) < (bs.trial_walk_target_m ?? 15)}
                   onPointerDown={e => {
                     e.stopPropagation();
-                    if (!me.in_spawn) return;
+                    if (!me.in_spawn || (me.trial_walked_m ?? 0) < (bs.trial_walk_target_m ?? 15)) return;
                     p.onPlayerReady?.(!me.ready);
                   }}
                   className={`rounded-xl px-4 py-1.5 text-[11px] font-black uppercase tracking-wider transition disabled:opacity-40 ${

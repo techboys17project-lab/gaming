@@ -57,6 +57,8 @@ def pudheri_sites(anchor: dict) -> list[dict]:
         },
     ]
 
+TRIAL_WALK_TARGET_M = 15.0
+
 def meters_to_latlng(lat0: float, lng0: float, x_m: float, y_m: float) -> tuple[float, float]:
     # Radar convention: +x = East (m), +y/+z = South (m)
     dlat = -y_m / 111320.0
@@ -237,12 +239,18 @@ class Player:
         s.pose_updated_at = 0.0
         s.bomb_visible = False
         s.bomb_visible_at = 0.0
+        s.trial_walked_m = 0.0
+        s.trial_last_lat = None
+        s.trial_last_lng = None
         s.latest_pose = None
         s.yaw, s.pitch, s.ph = 0.0, 0.0, random.uniform(0, math.tau)
         s.reset()
     def reset(s):
         s.hp, s.ammo, s.score, s.alive = MAX_HP, MAX_AMMO, 0, True
         s.ready = bool(getattr(s, "is_bot", False))
+        s.trial_walked_m = TRIAL_WALK_TARGET_M if bool(getattr(s, "is_bot", False)) else 0.0
+        s.trial_last_lat = None
+        s.trial_last_lng = None
         s.killer_id = None
         s.last_fire = s.last_cooldown = s.reload_at = s.respawn_at = s.shield = s.shot = 0.0
         s.shot_weapon = "pistol"
@@ -359,23 +367,45 @@ class Room:
         dist = haversine_m(p.pose_lat, p.pose_lng, target["lat"], target["lng"])
         return round(dist, 1), dist <= SPAWN_RADIUS_M
 
-    def _spawn_ready_summary(s) -> tuple[bool, list[str]]:
+    def _player_trial_metrics(s, p) -> tuple[float, float, bool, bool]:
+        if p.is_bot:
+            return TRIAL_WALK_TARGET_M, TRIAL_WALK_TARGET_M, True, True
+        _dist, in_sp = s._player_spawn_metrics(p)
+        walked = round(float(getattr(p, "trial_walked_m", 0.0) or 0.0), 1)
+        walk_ok = walked >= TRIAL_WALK_TARGET_M
+        trial_ready = bool(in_sp and walk_ok and getattr(p, "ready", False))
+        return walked, TRIAL_WALK_TARGET_M, in_sp, trial_ready
+
+    def _trial_gate_summary(s) -> tuple[bool, bool, bool, list[str]]:
         active = [pl for pl in s.players.values() if pl.ws or pl.is_bot]
         if not active:
-            return False, []
-        missing = []
+            return False, False, False, []
+        atk_list = [pl for pl in active if pl.team == "attackers"]
+        rsc_list = [pl for pl in active if pl.team == "rescuers"]
+        missing: list[str] = []
+        atk_ok = bool(atk_list)
+        rsc_ok = bool(rsc_list)
         for pl in active:
-            _dist, in_sp = s._player_spawn_metrics(pl)
-            is_ready = True if pl.is_bot else bool(getattr(pl, "ready", False))
-            if not (in_sp and is_ready):
-                missing.append(pl.name)
-        return len(missing) == 0, missing
+            walked, target_m, in_sp, t_ready = s._player_trial_metrics(pl)
+            if not t_ready:
+                rem = max(0.0, round(target_m - walked, 1))
+                detail = f"{pl.name} ({rem:.0f}m)" if rem > 0 else f"{pl.name} (zone/ready)"
+                missing.append(detail)
+                if pl.team == "attackers":
+                    atk_ok = False
+                elif pl.team == "rescuers":
+                    rsc_ok = False
+        return atk_ok, rsc_ok, (atk_ok and rsc_ok), missing
+
+    def _spawn_ready_summary(s) -> tuple[bool, list[str]]:
+        _atk, _rsc, ready_all, missing = s._trial_gate_summary()
+        return ready_all, missing
 
     def bomb_state(s):
         s._ensure_bomb_defaults()
         now = time.time()
         spawns = pudheri_spawns(s.anchor)
-        ready_all, missing = s._spawn_ready_summary()
+        atk_ok, rsc_ok, ready_all, missing = s._trial_gate_summary()
         staging_ends = float(getattr(s, "staging_ends_at", 0.0) or 0.0)
         staging_rem = max(0, math.ceil(staging_ends - now)) if s.phase == "trial_staging" and staging_ends > 0 else 0
         return {
@@ -389,6 +419,9 @@ class Room:
             "staging_ends_at": staging_ends,
             "staging_remaining_s": staging_rem,
             "spawn_radius_m": SPAWN_RADIUS_M,
+            "trial_walk_target_m": TRIAL_WALK_TARGET_M,
+            "attacker_trial_complete": atk_ok,
+            "rescuer_trial_complete": rsc_ok,
             "attacker_spawn": spawns["attacker_spawn"],
             "rescuer_spawn": spawns["rescuer_spawn"],
             "spawn_ready_all": ready_all,
@@ -422,6 +455,7 @@ class Room:
         for p in s.players.values():
             dist_m, in_scan, in_play = s._player_zone_metrics(p)
             spawn_dist_m, in_spawn = s._player_spawn_metrics(p)
+            walked_m, target_m, in_trial_zone, trial_ready = s._player_trial_metrics(p)
             gps_stale = (
                 False
                 if p.is_bot
@@ -443,6 +477,10 @@ class Room:
                 "in_play_zone": in_play,
                 "dist_to_spawn_m": spawn_dist_m,
                 "in_spawn": in_spawn,
+                "trial_walked_m": walked_m,
+                "trial_target_m": target_m,
+                "in_trial_zone": in_trial_zone,
+                "trial_ready": trial_ready,
                 "ready": True if p.is_bot else bool(getattr(p, "ready", False)),
                 "ph": p.ph,
             })
@@ -699,7 +737,7 @@ class Room:
                     if not s.drones: s.spawn_wave(); s.dirty = True
                 elif s.mode == "bomb":
                     if s.phase == "trial_staging":
-                        ready_all, missing = s._spawn_ready_summary()
+                        atk_ok, rsc_ok, ready_all, missing = s._trial_gate_summary()
                         if now >= float(getattr(s, "staging_ends_at", 0.0) or 0.0):
                             if ready_all:
                                 s.combat_active = True
@@ -711,18 +749,43 @@ class Room:
                                 await s.start_bomb_round(now)
                                 s.phase = "live"
                                 s.phase_ends_at = now + LIVE_SECONDS
+                                gate_msg = {
+                                    "type": "trial_gate_result",
+                                    "ok": True,
+                                    "team": "all",
+                                    "code": "TRIAL_COMPLETE",
+                                    "message": "BOTH SQUADS READY — MATCH LIVE",
+                                    "attacker_ready": True,
+                                    "rescuer_ready": True,
+                                    "remaining_m": 0.0,
+                                    "missing": [],
+                                }
+                                await asyncio.gather(*(s.send(pl, gate_msg) for pl in s.online()))
                             else:
                                 s.combat_active = False
                                 s.phase = "staging_failed"
                                 s.spawn_missing = missing
                                 s.staging_ends_at = 0.0
                                 s.dirty = True
+                                text = f"TRIAL INCOMPLETE: {', '.join(missing)}" if missing else "TRIAL INCOMPLETE — PLAYERS NOT READY"
                                 err_msg = {
                                     "type": "spawn_error",
-                                    "message": f"Not ready / out of zone: {', '.join(missing)}" if missing else "Players not in zone",
+                                    "message": text,
+                                    "missing": missing,
+                                }
+                                gate_msg = {
+                                    "type": "trial_gate_result",
+                                    "ok": False,
+                                    "team": "all",
+                                    "code": "TRIAL_TIMEOUT",
+                                    "message": text,
+                                    "attacker_ready": atk_ok,
+                                    "rescuer_ready": rsc_ok,
+                                    "remaining_m": 0.0,
                                     "missing": missing,
                                 }
                                 await asyncio.gather(*(s.send(pl, err_msg) for pl in s.online()))
+                                await asyncio.gather(*(s.send(pl, gate_msg) for pl in s.online()))
                         elif now - float(getattr(s, "staging_last_tick", 0.0) or 0.0) >= 1.0:
                             s.staging_last_tick = now
                             s.dirty = True
@@ -763,7 +826,19 @@ class Room:
                                         "bomb_state": s.bomb_state(),
                                         "now": now,
                                     }
+                                    plant_res = {
+                                        "type": "plant_result",
+                                        "ok": True,
+                                        "team": "attackers",
+                                        "code": "PLANTED",
+                                        "message": "The bomb has been planted",
+                                        "attacker_ready": True,
+                                        "rescuer_ready": True,
+                                        "remaining_m": 0.0,
+                                        "spot": s.planted_spot,
+                                    }
                                     await asyncio.gather(*(s.send(p, planted_msg) for p in s.online()))
+                                    await asyncio.gather(*(s.send(p, plant_res) for p in s.online()))
                         elif (s.plant_progress > 0 or s.plant_started_at > 0) and s.bomb_status == "unplanted":
                             s.plant_progress = 0.0
                             s.plant_started_at = 0.0
@@ -892,7 +967,7 @@ class Room:
                     s.anchor = {"lat": round(float(lat), 7), "lng": round(float(lng), 7)}
             s.start_bomb_match(m.get("duration", s.duration), force_start_override=force)
         elif s.state == "PLAYING" and s.phase in ("trial_staging", "staging_failed"):
-            ready_all, missing = s._spawn_ready_summary()
+            atk_ok, rsc_ok, ready_all, missing = s._trial_gate_summary()
             if ready_all or force:
                 now = time.time()
                 await s.start_bomb_round(now)
@@ -901,21 +976,103 @@ class Room:
                 s.phase_ends_at = now + LIVE_SECONDS
                 s.staging_ends_at = 0.0
                 s.dirty = True
+                gate_msg = {
+                    "type": "trial_gate_result",
+                    "ok": True,
+                    "team": "all",
+                    "code": "FORCE_OVERRIDE" if (force and not ready_all) else "TRIAL_COMPLETE",
+                    "message": "MATCH LIVE",
+                    "attacker_ready": atk_ok,
+                    "rescuer_ready": rsc_ok,
+                    "remaining_m": 0.0,
+                    "missing": [],
+                }
+                await asyncio.gather(*(s.send(pl, gate_msg) for pl in s.online()))
             else:
-                await s.send(_p, {"type": "spawn_error", "message": f"Waiting for: {', '.join(missing)}", "missing": missing})
+                text = f"TRIAL INCOMPLETE — Waiting for: {', '.join(missing)}"
+                await s.send(_p, {
+                    "type": "trial_gate_result",
+                    "ok": False,
+                    "team": _p.team,
+                    "code": "TRIAL_INCOMPLETE",
+                    "message": text,
+                    "attacker_ready": atk_ok,
+                    "rescuer_ready": rsc_ok,
+                    "remaining_m": 0.0,
+                    "missing": missing,
+                })
+                await s.send(_p, {"type": "spawn_error", "message": text, "missing": missing})
 
     async def _handle_player_ready(s, p, m):
         if s.mode != "bomb" or s.phase != "trial_staging":
             return
+        atk_ok, rsc_ok, _ready_all, _missing = s._trial_gate_summary()
         want = bool(m.get("ready", True))
+        walked, target_m, in_sp, _t_ready = s._player_trial_metrics(p)
+        rem = max(0.0, round(target_m - walked, 1))
         if want:
-            _dist, in_sp = s._player_spawn_metrics(p)
+            if walked < target_m:
+                msg = f"TRIAL INCOMPLETE — WALK {rem:.0f}M MORE"
+                await s.send(p, {
+                    "type": "trial_status",
+                    "ok": False,
+                    "team": p.team,
+                    "code": "WALK_INCOMPLETE",
+                    "message": msg,
+                    "attacker_ready": atk_ok,
+                    "rescuer_ready": rsc_ok,
+                    "remaining_m": rem,
+                })
+                await s.send(p, {"type": "spawn_error", "message": msg})
+                return
             if not in_sp:
-                await s.send(p, {"type": "spawn_error", "message": "Move inside your 10m spawn zone first"})
+                msg = "Move inside your 10m spawn zone first"
+                await s.send(p, {
+                    "type": "trial_status",
+                    "ok": False,
+                    "team": p.team,
+                    "code": "OUT_OF_SPAWN_ZONE",
+                    "message": msg,
+                    "attacker_ready": atk_ok,
+                    "rescuer_ready": rsc_ok,
+                    "remaining_m": rem,
+                })
+                await s.send(p, {"type": "spawn_error", "message": msg})
                 return
         p.ready = want
+        atk_ok, rsc_ok, ready_all, _missing = s._trial_gate_summary()
         s.dirty = True
+        await s.send(p, {
+            "type": "trial_status",
+            "ok": True,
+            "team": p.team,
+            "code": "READY" if want else "UNREADY",
+            "message": "READY AT ZONE" if want else "UNREADY",
+            "attacker_ready": atk_ok,
+            "rescuer_ready": rsc_ok,
+            "remaining_m": 0.0 if want else rem,
+        })
         await s.send_bomb_state()
+        if ready_all:
+            now = time.time()
+            await s.start_bomb_round(now)
+            s.combat_active = True
+            s.phase = "live"
+            s.phase_ends_at = now + LIVE_SECONDS
+            s.staging_ends_at = 0.0
+            s.dirty = True
+            gate_msg = {
+                "type": "trial_gate_result",
+                "ok": True,
+                "team": "all",
+                "code": "TRIAL_COMPLETE",
+                "message": "BOTH SQUADS READY — MATCH LIVE",
+                "attacker_ready": True,
+                "rescuer_ready": True,
+                "remaining_m": 0.0,
+                "missing": [],
+            }
+            await asyncio.gather(*(s.send(pl, gate_msg) for pl in s.online()))
 
     async def _handle_retry_staging(s, pid):
         if pid != s.host or s.mode != "bomb" or s.phase not in ("trial_staging", "staging_failed"):
@@ -928,6 +1085,9 @@ class Room:
         s.spawn_missing = []
         for pl in s.players.values():
             pl.ready = bool(pl.is_bot)
+            pl.trial_walked_m = TRIAL_WALK_TARGET_M if pl.is_bot else 0.0
+            pl.trial_last_lat = pl.pose_lat
+            pl.trial_last_lng = pl.pose_lng
         s.dirty = True
         await s.send_bomb_state()
 
@@ -935,6 +1095,7 @@ class Room:
         if s.mode != "bomb":
             return
         s._ensure_bomb_defaults()
+        atk_ok, rsc_ok, _ra, _ms = s._trial_gate_summary()
         if not active:
             if s.planter_id == pid:
                 s.planter_id = None
@@ -946,11 +1107,34 @@ class Room:
         if s.phase != "live" or s.bomb_status != "unplanted":
             return
         if p.pub != s.carrier_id:
-            await s.send(p, {"type": "bomb_error", "message": "Only the bomb carrier can plant"})
+            msg = "Only the bomb carrier can plant"
+            await s.send(p, {"type": "plant_result", "ok": False, "team": p.team, "code": "NOT_CARRIER", "message": msg, "attacker_ready": atk_ok, "rescuer_ready": rsc_ok, "remaining_m": 0.0})
+            await s.send(p, {"type": "bomb_error", "message": msg})
             return
         if not p.alive or p.hp <= 0:
-            await s.send(p, {"type": "bomb_error", "message": "Eliminated players cannot plant"})
+            msg = "Eliminated players cannot plant"
+            await s.send(p, {"type": "plant_result", "ok": False, "team": p.team, "code": "ELIMINATED", "message": msg, "attacker_ready": atk_ok, "rescuer_ready": rsc_ok, "remaining_m": 0.0})
+            await s.send(p, {"type": "bomb_error", "message": msg})
             return
+        # Ground/road lock validation: bomb must never float in mid-air or snap to sky/rooftops.
+        if m.get("ground_snapped") is not True:
+            msg = "ROAD/GROUND LOCK REQUIRED"
+            await s.send(p, {"type": "plant_result", "ok": False, "team": p.team, "code": "GROUND_LOCK_REQUIRED", "message": msg, "attacker_ready": atk_ok, "rescuer_ready": rsc_ok, "remaining_m": 0.0})
+            await s.send(p, {"type": "bomb_error", "message": msg})
+            return
+        # GPS freshness & accuracy guard (skip only when host override_anchor is active).
+        if not getattr(s, "override_anchor", False):
+            gps_age = now - float(p.pose_updated_at or 0.0)
+            if p.pose_lat is None or p.pose_lng is None or gps_age > 10.0:
+                msg = "GPS STALE — WAIT FOR FIX"
+                await s.send(p, {"type": "plant_result", "ok": False, "team": p.team, "code": "GPS_STALE", "message": msg, "attacker_ready": atk_ok, "rescuer_ready": rsc_ok, "remaining_m": 0.0})
+                await s.send(p, {"type": "bomb_error", "message": msg})
+                return
+            if p.pose_accuracy_m is not None and p.pose_accuracy_m > 35.0:
+                msg = "WEAK GPS (>35M) — MOVE TO OPEN ROAD"
+                await s.send(p, {"type": "plant_result", "ok": False, "team": p.team, "code": "WEAK_GPS", "message": msg, "attacker_ready": atk_ok, "rescuer_ready": rsc_ok, "remaining_m": 0.0})
+                await s.send(p, {"type": "bomb_error", "message": msg})
+                return
         plant_lat, plant_lng = p.pose_lat, p.pose_lng
         if isinstance(m.get("lat"), (int, float)) and isinstance(m.get("lng"), (int, float)):
             plant_lat, plant_lng = float(m["lat"]), float(m["lng"])
@@ -964,7 +1148,9 @@ class Room:
             s.planter_id = None
             s.plant_progress = 0.0
             s.plant_started_at = 0.0
-            await s.send(p, {"type": "bomb_error", "message": "Must be within 1.0m of site A or B"})
+            msg = "Must be within 1.0m of site A or B"
+            await s.send(p, {"type": "plant_result", "ok": False, "team": p.team, "code": "OUT_OF_SITE_RADIUS", "message": msg, "attacker_ready": atk_ok, "rescuer_ready": rsc_ok, "remaining_m": 1.0})
+            await s.send(p, {"type": "bomb_error", "message": msg})
             return
         if s.planter_id != pid or s.plant_started_at <= 0:
             s.plant_started_at = now
@@ -972,12 +1158,16 @@ class Room:
         s.planter_id = pid
         s.planted_spot = inside_spot
         s.dirty = True
+        await s.send(p, {"type": "plant_result", "ok": True, "team": p.team, "code": "PLANTING", "message": f"Planting at Site {inside_spot}...", "attacker_ready": atk_ok, "rescuer_ready": rsc_ok, "remaining_m": 0.0, "spot": inside_spot})
         await s.send_bomb_state()
 
-    async def _handle_bomb_defuse(s, pid, p, m):
+    async def _handle_bomb_defuse(s, pid, p, m, now: float | None = None):
+        if now is None:
+            now = time.time()
         if s.mode != "bomb" or not (s.state == "PLAYING" and p.hp > 0 and p.alive):
             return
         s._ensure_bomb_defaults()
+        atk_ok, rsc_ok, _ra, _ms = s._trial_gate_summary()
         active = bool(m.get("active", True))
         if active and s.phase == "live" and s.bomb_status == "planted" and p.team == "rescuers":
             if isinstance(m.get("bomb_visible"), bool):
@@ -1003,19 +1193,25 @@ class Room:
                 else:
                     defuse_dist = math.hypot(p.pos_x - target_spot["x"], p.pos_y - target_spot["y"])
                 if defuse_dist > float(target_spot.get("radius_m", SPOT_RADIUS_M) or SPOT_RADIUS_M):
-                    await s.send(p, {"type": "bomb_error", "message": f"Move within 1.0m of site {s.planted_spot} to defuse"})
+                    msg = f"Move within 1.0m of site {s.planted_spot} to defuse"
+                    await s.send(p, {"type": "defuse_result", "ok": False, "team": p.team, "code": "OUT_OF_SITE_RADIUS", "message": msg, "attacker_ready": atk_ok, "rescuer_ready": rsc_ok, "remaining_m": round(defuse_dist, 1)})
+                    await s.send(p, {"type": "bomb_error", "message": msg})
                     return
             # Visual confirmation gate: bomb must be visibly confirmed within the last 1.5s.
             vis_age = now - float(getattr(p, "bomb_visible_at", 0.0) or 0.0)
             if not getattr(p, "bomb_visible", False) or vis_age > 1.5:
-                await s.send(p, {"type": "bomb_error", "message": "LOOK AT BOMB TO DEFUSE"})
+                msg = "LOOK AT BOMB TO DEFUSE"
+                await s.send(p, {"type": "defuse_result", "ok": False, "team": p.team, "code": "SIGHTLINE_REQUIRED", "message": msg, "attacker_ready": atk_ok, "rescuer_ready": rsc_ok, "remaining_m": 0.0})
+                await s.send(p, {"type": "bomb_error", "message": msg})
                 return
             s.defuser_id = pid
             s.dirty = True
+            await s.send(p, {"type": "defuse_result", "ok": True, "team": p.team, "code": "DEFUSING", "message": "Defusing bomb...", "attacker_ready": atk_ok, "rescuer_ready": rsc_ok, "remaining_m": 0.0})
         elif not active and s.defuser_id == pid:
             s.defuser_id = None
             s.defuse_progress = 0.0
             s.dirty = True
+            await s.send(p, {"type": "defuse_result", "ok": False, "team": p.team, "code": "DEFUSE_CANCELLED", "message": "Defuse cancelled", "attacker_ready": atk_ok, "rescuer_ready": rsc_ok, "remaining_m": 0.0})
         await s.send_bomb_state()
 
     async def _handle_hit(s, pid, p, m, now: float):
@@ -1206,6 +1402,38 @@ class Room:
                 p.pose_lat = new_lat
                 p.pose_lng = new_lng
                 p.pos_x, p.pos_y = latlng_to_meters(s.anchor["lat"], s.anchor["lng"], p.pose_lat, p.pose_lng)
+                # Accumulate validated GPS walk distance during Bomb Mode trial_staging (ignore jitter <1m & jumps >150m).
+                if s.mode == "bomb" and s.phase == "trial_staging" and not p.is_bot:
+                    prev_lat = getattr(p, "trial_last_lat", None)
+                    prev_lng = getattr(p, "trial_last_lng", None)
+                    if prev_lat is not None and prev_lng is not None:
+                        step_m = haversine_m(prev_lat, prev_lng, new_lat, new_lng)
+                        if 1.0 <= step_m <= 150.0:
+                            p.trial_walked_m = round(float(getattr(p, "trial_walked_m", 0.0) or 0.0) + step_m, 1)
+                            p.trial_last_lat = new_lat
+                            p.trial_last_lng = new_lng
+                    else:
+                        p.trial_last_lat = new_lat
+                        p.trial_last_lng = new_lng
+                    walked_m, target_m, in_sp, _t_ready = s._player_trial_metrics(p)
+                    atk_ok, rsc_ok, _ra, _ms = s._trial_gate_summary()
+                    rem_m = max(0.0, round(target_m - walked_m, 1))
+                    await s.send(p, {
+                        "type": "trial_status",
+                        "ok": walked_m >= target_m and in_sp,
+                        "team": p.team,
+                        "code": "TRIAL_OK" if (walked_m >= target_m and in_sp) else ("WALK_INCOMPLETE" if walked_m < target_m else "OUT_OF_SPAWN_ZONE"),
+                        "message": (
+                            f"TRIAL INCOMPLETE — WALK {rem_m:.0f}M MORE"
+                            if walked_m < target_m
+                            else ("READY — TAP READY AT ZONE" if in_sp else "MOVE TO 10M SPAWN ZONE")
+                        ),
+                        "attacker_ready": atk_ok,
+                        "rescuer_ready": rsc_ok,
+                        "remaining_m": rem_m,
+                        "trial_walked_m": walked_m,
+                        "trial_target_m": target_m,
+                    })
                 p.latest_pose = {
                     "lat": p.pose_lat,
                     "lng": p.pose_lng,

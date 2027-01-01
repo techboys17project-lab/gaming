@@ -132,6 +132,20 @@ export default function App() {
         setStatus(m.message);
         window.setTimeout(() => setStatus(prev => (prev === m.message ? "" : prev)), 3200);
       }
+      else if (
+        (m.type === "trial_status" ||
+          m.type === "trial_gate_result" ||
+          m.type === "plant_result" ||
+          m.type === "defuse_result") &&
+        typeof m.message === "string"
+      ) {
+        setStatus(m.message);
+        window.setTimeout(() => setStatus(prev => (prev === m.message ? "" : prev)), m.type === "trial_status" ? 2000 : 2600);
+        if (m.type === "plant_result" && m.ok && m.code === "PLANTED") {
+          setBombBanner(m.message);
+          window.setTimeout(() => setBombBanner(prev => (prev === m.message ? null : prev)), 3200);
+        }
+      }
     }, setStatus);
     net.current = n;
     return () => { n.close(); setState(null); setLastHit(null); setStatus(""); };
