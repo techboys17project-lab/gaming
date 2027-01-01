@@ -7,7 +7,7 @@ import {
   MAP_CONFIG,
   saveMapCalibration,
 } from "../utils/mapSync";
-import { HEX, State, Team } from "../types";
+import { State, Team } from "../types";
 
 interface Props {
   state: State;
@@ -85,8 +85,8 @@ export default function BombLobby({ state, you, fullscreen, send, onLeave, onFul
                   <span
                     className="h-2.5 w-2.5 shrink-0 rounded-full"
                     style={{
-                      background: pl.is_bot ? accent : HEX[pl.color],
-                      boxShadow: `0 0 8px ${pl.is_bot ? accent : HEX[pl.color]}`,
+                      background: accent,
+                      boxShadow: `0 0 8px ${accent}`,
                     }}
                   />
                   <span className="truncate text-white">{pl.name}</span>

@@ -1,6 +1,6 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import LiveBombMap from "./LiveBombMap";
-import { BtnPos, ControlId, HEX, HitZone, HudSettings, Player, State, Weapon } from "../types";
+import { BtnPos, ControlId, HitZone, HudSettings, Player, State, Weapon } from "../types";
 import { WEAPON_STATS } from "../weapons";
 
 interface Props {
@@ -86,6 +86,7 @@ export default function HUD(p: Props) {
   const t = Math.ceil(state.left);
   const dragging = useRef<ControlId | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const [rosterOpen, setRosterOpen] = useState(false);
 
   const posStyle = (id: ControlId) => ({
     left: `${settings.layout[id].x}%`,
@@ -117,7 +118,6 @@ export default function HUD(p: Props) {
 
   const hpPct = Math.max(0, Math.min(100, me.hp));
   const lowHp = hpPct > 0 && hpPct <= 30;
-  const teamColor = HEX[me.color];
   const displayScore = state.mode === "coop" ? p.soloScore : me.score;
   const isBomb = state.mode === "bomb" && Boolean(state.bomb_state);
   const isTeamMode = state.mode === "bomb" || state.mode === "arena" || state.mode === "pvp";
@@ -154,10 +154,10 @@ export default function HUD(p: Props) {
     <div ref={rootRef} className={`pointer-events-none absolute inset-0 overflow-hidden ${lowHp ? "low-hp" : ""}`}>
       {/* Top tactical bar */}
       <div className="safe absolute inset-x-0 top-0 flex items-start justify-between gap-2">
-        {/* Player HP */}
+        {/* Player HP (neutral card, no squad color swatch/border) */}
         <div className="tac-pill min-w-[120px] max-w-[164px] overflow-hidden px-2.5 py-1.5">
           <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-black tracking-wide">
-            <span className="truncate" style={{ color: teamColor }}>
+            <span className="truncate text-white">
               {me.name}
             </span>
             <span className="font-mono text-white">
@@ -169,7 +169,7 @@ export default function HUD(p: Props) {
               className="h-full rounded-full transition-all duration-150"
               style={{
                 width: `${hpPct}%`,
-                background: me.shield ? "#38bdf8" : lowHp ? "#fb7185" : teamColor,
+                background: me.shield ? "#38bdf8" : lowHp ? "#fb7185" : "#34d399",
                 boxShadow: lowHp ? "0 0 10px #fb7185" : undefined,
               }}
             />
@@ -239,8 +239,69 @@ export default function HUD(p: Props) {
           >
             <GearIcon />
           </button>
+          {isBomb && (
+            <button
+              onPointerDown={e => { e.stopPropagation(); setRosterOpen(v => !v); }}
+              aria-label="Toggle team roster"
+              title="Team Roster"
+              className={`tac-btn h-10 px-2.5 border text-[10px] font-black uppercase tracking-wider ${
+                rosterOpen
+                  ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                  : "border-slate-400/30 bg-slate-950/60 text-slate-100 hover:border-white/50"
+              }`}
+            >
+              TEAMS
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Bomb Mode: Split ATTACKERS / RESCUERS roster drawer (highlights local player's team) */}
+      {!editing && isBomb && rosterOpen && (() => {
+        const atkMembers = state.players.filter(pl => (pl.team ?? "attackers") === "attackers");
+        const rscMembers = state.players.filter(pl => pl.team === "rescuers");
+        const renderTeamBox = (title: string, isMine: boolean, accentCls: string, members: Player[]) => (
+          <div className={`rounded-xl border p-2.5 ${isMine ? `${accentCls} bg-slate-900/90` : "border-white/10 bg-slate-950/80"}`}>
+            <div className="mb-1.5 flex items-center justify-between text-[10px] font-black uppercase tracking-[0.18em]">
+              <span className={title === "ATTACKERS" ? "text-amber-300" : "text-cyan-300"}>
+                {title} {isMine ? "• YOUR TEAM" : ""}
+              </span>
+              <span className="font-mono text-slate-400">{members.length}</span>
+            </div>
+            <div className="space-y-1">
+              {members.map(pl => {
+                const dead = pl.alive === false || pl.hp <= 0;
+                return (
+                  <div
+                    key={pl.id}
+                    className={`flex items-center justify-between gap-2 rounded-md bg-white/5 px-2 py-1 text-[11px] font-bold ${
+                      dead ? "opacity-45 line-through" : ""
+                    }`}
+                  >
+                    <span className="truncate text-white">
+                      {pl.name}
+                      {pl.id === me.id ? " (YOU)" : ""}
+                      {pl.is_bot ? " [BOT]" : ""}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-300">
+                      {dead ? "OUT" : `${pl.hp} HP`}
+                    </span>
+                  </div>
+                );
+              })}
+              {!members.length && (
+                <div className="py-1 text-center text-[10px] text-slate-500">None</div>
+              )}
+            </div>
+          </div>
+        );
+        return (
+          <div className="pointer-events-auto fixed right-3 top-[66px] z-30 grid w-[min(92vw,340px)] grid-cols-1 gap-2 rounded-2xl border border-white/15 bg-slate-950/90 p-2.5 shadow-2xl backdrop-blur-md sm:grid-cols-2">
+            {renderTeamBox("ATTACKERS", myTeam === "attackers", "border-amber-400/65", atkMembers)}
+            {renderTeamBox("RESCUERS", myTeam === "rescuers", "border-cyan-400/65", rscMembers)}
+          </div>
+        );
+      })()}
 
       {/* Layout editor banner */}
       {editing && (
@@ -419,13 +480,8 @@ export default function HUD(p: Props) {
             <button
               onPointerDown={e => { e.preventDefault(); e.stopPropagation(); p.onCycleTarget(); }}
               title="Tap to cycle target (Tab / T)"
-              className="flex items-center gap-1.5 rounded-full border bg-slate-950/75 px-2.5 py-0.5 text-[11px] font-bold backdrop-blur-md"
-              style={{ borderColor: HEX[p.lockedTarget.color] }}
+              className="flex items-center gap-1.5 rounded-full border border-rose-500/60 bg-slate-950/75 px-2.5 py-0.5 text-[11px] font-bold backdrop-blur-md"
             >
-              <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{ background: HEX[p.lockedTarget.color], boxShadow: `0 0 8px ${HEX[p.lockedTarget.color]}` }}
-              />
               <span className="max-w-[90px] truncate text-white">{p.lockedTarget.name}</span>
               <span className="font-mono text-[10px] text-slate-300">{p.lockedTarget.hp}</span>
               <span

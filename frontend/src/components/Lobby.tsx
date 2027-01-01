@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { loadSettings, saveSettings } from "../settings";
-import { AdsMode, Color, CrosshairColor, CrosshairStyle, HEX, HudSettings, State } from "../types";
+import { AdsMode, Color, CrosshairColor, CrosshairStyle, HudSettings, State } from "../types";
 
 interface Props {
   state: State | null;
@@ -20,13 +20,6 @@ interface Props {
 }
 
 type MenuTab = "solo" | "multi" | "bomb" | "profile" | "settings";
-
-const COLOR_LABELS: Record<Color, string> = {
-  cyan: "CYAN",
-  magenta: "MAGENTA",
-  amber: "AMBER",
-  lime: "LIME",
-};
 
 const CH_STYLES: { id: CrosshairStyle; label: string }[] = [
   { id: "cross", label: "Cross" },
@@ -108,7 +101,6 @@ export default function Lobby(p: Props) {
   }, [p.room]);
 
   const host = p.state?.host === p.you;
-  const teamHex = HEX[p.color];
 
   const selectTab = (next: MenuTab) => {
     setTab(next);
@@ -213,15 +205,12 @@ export default function Lobby(p: Props) {
               <span className="ml-0.5 text-[10px] uppercase tracking-wider text-slate-300">Armory</span>
             </button>
 
-            {/* Compact operator pill */}
+            {/* Compact operator pill (neutral, no squad color badge) */}
             <button
               onClick={() => selectTab("profile")}
               className="flex items-center gap-2 rounded-md border border-white/15 bg-slate-950/65 px-3 py-1.5 text-xs font-bold backdrop-blur-md transition hover:border-white/35"
             >
-              <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{ background: teamHex, boxShadow: `0 0 8px ${teamHex}` }}
-              />
+              <ProfileIcon />
               <span className="max-w-[96px] truncate uppercase tracking-wider text-slate-100">
                 {p.name || "PLAYER"}
               </span>
@@ -353,10 +342,7 @@ export default function Lobby(p: Props) {
                             style={{ opacity: x.online ? 1 : 0.45 }}
                           >
                             <div className="flex items-center gap-2">
-                              <span
-                                className="h-2.5 w-2.5 rounded-full"
-                                style={{ background: HEX[x.color], boxShadow: `0 0 8px ${HEX[x.color]}` }}
-                              />
+                              <span className="h-2 w-2 rounded-full bg-slate-300" />
                               <span className="text-white">{x.name}</span>
                               {x.id === p.you && <span className="text-[10px] text-cyan-300">(YOU)</span>}
                             </div>
@@ -434,7 +420,7 @@ export default function Lobby(p: Props) {
                 </div>
               )}
 
-              {/* PROFILE PANEL */}
+              {/* PROFILE PANEL (no squad color swatches) */}
               {tab === "profile" && (
                 <div className="space-y-3">
                   <div>
@@ -452,31 +438,6 @@ export default function Lobby(p: Props) {
                       <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 font-mono text-[10px] text-slate-500">
                         {p.name.length}/16
                       </span>
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="mb-1.5 text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                      Squad Color
-                    </div>
-                    <div className="grid grid-cols-4 gap-2">
-                      {(Object.keys(HEX) as Color[]).map(c => {
-                        const active = p.color === c;
-                        return (
-                          <button
-                            key={c}
-                            aria-label={c}
-                            onClick={() => p.setColor(c)}
-                            className={`flex flex-col items-center rounded-lg border-2 py-2 transition ${
-                              active ? "border-white" : "border-transparent opacity-70 hover:opacity-100"
-                            }`}
-                            style={{ background: `linear-gradient(160deg, ${HEX[c]}33, #020617)` }}
-                          >
-                            <span className="h-4 w-4 rounded-full" style={{ background: HEX[c] }} />
-                            <span className="mt-1 text-[9px] font-black text-slate-200">{COLOR_LABELS[c]}</span>
-                          </button>
-                        );
-                      })}
                     </div>
                   </div>
                 </div>
