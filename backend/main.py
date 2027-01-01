@@ -1032,151 +1032,58 @@ class Room:
                 return
         elif now - p.shot >= 0.5:
             return
-
-        # Update shooter pose if provided on fire_hit (with non-finite, accuracy <=35m, and jump guards).
-        sp = m.get("shooter_pose") if isinstance(m.get("shooter_pose"), dict) else {}
-        slat = m.get("lat") if isinstance(m.get("lat"), (int, float)) else sp.get("lat")
-        slng = m.get("lng") if isinstance(m.get("lng"), (int, float)) else sp.get("lng")
-        syaw = m.get("heading_deg") if isinstance(m.get("heading_deg"), (int, float)) else sp.get("yaw")
-        sacc = m.get("accuracy_m")
-        if isinstance(sacc, (int, float)) and math.isfinite(sacc):
-            if sacc > 35.0:
-                if s.mode == "bomb":
-                    p.shot = 0
-                    await s.send(p, {"type": "hit_rejected", "reason": "weak_gps", "accuracy_m": round(float(sacc), 1), "shot_seq": m.get("shot_seq")})
-                    return
-            else:
-                p.pose_accuracy_m = round(max(0.0, float(sacc)), 1)
-        if (isinstance(slat, (int, float)) and isinstance(slng, (int, float))
-                and math.isfinite(slat) and math.isfinite(slng)
-                and -90.0 <= slat <= 90.0 and -180.0 <= slng <= 180.0):
-            new_lat = round(float(slat), 7)
-            new_lng = round(float(slng), 7)
-            jump_ok = True
-            if p.pose_lat is not None and p.pose_lng is not None and p.pose_updated_at > 0:
-                dt_fix = now - p.pose_updated_at
-                if dt_fix < 2.0 and haversine_m(p.pose_lat, p.pose_lng, new_lat, new_lng) > 500.0:
-                    jump_ok = False
-            if jump_ok:
-                p.pose_lat = new_lat
-                p.pose_lng = new_lng
-                p.pos_x, p.pos_y = latlng_to_meters(s.anchor["lat"], s.anchor["lng"], p.pose_lat, p.pose_lng)
-                p.pose_updated_at = now
-        if isinstance(syaw, (int, float)) and math.isfinite(syaw):
-            p.yaw = round(float(syaw), 1)
-            p.pose_heading_deg = round((float(syaw) % 360.0 + 360.0) % 360.0, 1)
-
-        hybrid_fallback = bool(getattr(s, "hybrid_gps_fallback", False))
-        person_in_reticle = bool(m.get("person_in_reticle", False)) if "person_in_reticle" in m else True
-        if s.mode == "bomb" and not person_in_reticle and not hybrid_fallback:
-            if is_direct:
-                p.ammo -= 1
-                p.last_fire = now
-                p.shot_weapon = weapon
-                p.last_cooldown = spec["cooldown"]
-                s.dirty = True
-            p.shot = 0
-            await s.send(p, {"type": "hit_rejected", "reason": "no_person_in_reticle", "shot_seq": m.get("shot_seq")})
-            return
-
-        shooter_has_fresh_gps = (
-            p.pose_lat is not None
-            and p.pose_lng is not None
-            and (now - p.pose_updated_at) <= 10.0
-            and (p.pose_accuracy_m is None or p.pose_accuracy_m <= 35.0)
-        )
-        heading_deg = (
-            p.pose_heading_deg
-            if p.pose_heading_deg is not None
-            else (p.yaw % 360.0 + 360.0) % 360.0
-        )
-
         target_id = m.get("target_id")
-        t = None
-        if isinstance(target_id, str) and target_id:
-            t = s.players.get(target_id)
-            if t is None:
-                t = next((pl for pl in s.players.values() if pl.pub == target_id), None)
-        elif s.mode == "bomb" and person_in_reticle and shooter_has_fresh_gps:
-            # Hybrid Bomb Mode: match closest living enemy inside compass bearing cone (<= 25 deg, <= 100m).
-            best_score = float("inf")
-            for cand in s.players.values():
-                if cand is p or cand.pub == p.pub or (not cand.is_bot and not cand.ws) or not cand.hp or not cand.alive or cand.shield > now:
-                    continue
-                if s.is_ally(p, cand):
-                    continue
-                if cand.pose_lat is None or cand.pose_lng is None or (now - cand.pose_updated_at) > 10.0:
-                    continue
-                if cand.pose_accuracy_m is not None and cand.pose_accuracy_m > 35.0:
-                    continue
-                east_m, north_m = latlng_to_meters(p.pose_lat, p.pose_lng, cand.pose_lat, cand.pose_lng)
-                cdist = math.hypot(east_m, north_m)
-                if cdist > 100.0:
-                    continue
-                b_err = angle_diff_deg(enu_bearing_deg(east_m, north_m), heading_deg)
-                if b_err > 25.0:
-                    continue
-                score = b_err * 2.0 + cdist * 0.25
-                if score < best_score:
-                    best_score = score
-                    t = cand
-
+        if not isinstance(target_id, str) or not target_id:
+            return
+        # Strict exact-ID lookup; abort on missing, self-hit, dead, offline (non-bot), or friendly fire.
+        t = s.players.get(target_id)
+        if t is None:
+            t = next((pl for pl in s.players.values() if pl.pub == target_id), None)
         if t is None or t is p or t.pub == p.pub or (not t.is_bot and not t.ws) or not t.hp or not t.alive or t.shield > now:
-            if is_direct and s.mode == "bomb":
-                p.ammo -= 1
-                p.last_fire = now
-                p.shot_weapon = weapon
-                p.last_cooldown = spec["cooldown"]
-                s.dirty = True
-            p.shot = 0
             return
         if s.is_ally(p, t):
             p.shot = 0
             await s.send(p, {"type": "friendly_fire", "target_id": t.pub})
             return
-
         if is_direct:
             p.ammo -= 1
             p.last_fire = now
             p.shot_weapon = weapon
             p.last_cooldown = spec["cooldown"]
+        # Update shooter pose if provided on fire_hit.
+        sp = m.get("shooter_pose")
+        if isinstance(sp, dict):
+            slat, slng, syaw = sp.get("lat"), sp.get("lng"), sp.get("yaw")
+            if (isinstance(slat, (int, float)) and isinstance(slng, (int, float))
+                    and math.isfinite(slat) and math.isfinite(slng)
+                    and -90.0 <= slat <= 90.0 and -180.0 <= slng <= 180.0):
+                p.pose_lat = round(float(slat), 7)
+                p.pose_lng = round(float(slng), 7)
+                p.pose_updated_at = now
+            if isinstance(syaw, (int, float)) and math.isfinite(syaw):
+                p.yaw = round(float(syaw), 1)
         zone = "head" if m.get("zone") == "head" else "body"
         raw_dist = m.get("client_distance_m", m.get("distance_m"))
         if isinstance(raw_dist, (int, float)) and math.isfinite(raw_dist):
             client_dist_m = max(1.0, min(100.0, float(raw_dist)))
         else:
             client_dist_m = 10.0
-
-        # Verify distance & bearing cone against server-stored GPS poses when fresh (<= 10s in Bomb Mode, <= 30s otherwise).
-        max_age = 10.0 if s.mode == "bomb" else 30.0
-        shooter_has_gps = p.pose_lat is not None and p.pose_lng is not None and (now - p.pose_updated_at) <= max_age
-        target_has_gps = t.pose_lat is not None and t.pose_lng is not None and (now - t.pose_updated_at) <= max_age
+        # Verify distance against server-stored GPS poses when both are recent.
+        shooter_has_gps = p.pose_lat is not None and p.pose_lng is not None and (now - p.pose_updated_at) <= 30.0
+        target_has_gps = t.pose_lat is not None and t.pose_lng is not None and (now - t.pose_updated_at) <= 30.0
         if shooter_has_gps and target_has_gps:
-            east_m, north_m = latlng_to_meters(p.pose_lat, p.pose_lng, t.pose_lat, t.pose_lng)
             server_dist_m = haversine_m(p.pose_lat, p.pose_lng, t.pose_lat, t.pose_lng)
-            if s.mode == "bomb" and not hybrid_fallback and server_dist_m > 0.5:
-                b_err = angle_diff_deg(enu_bearing_deg(east_m, north_m), heading_deg)
-                if b_err > 28.0:
-                    p.shot = 0
-                    await s.send(p, {
-                        "type": "hit_rejected",
-                        "reason": "bearing_mismatch",
-                        "shot_seq": m.get("shot_seq"),
-                        "bearing_err_deg": round(b_err, 1),
-                    })
-                    return
-            if raw_dist is not None:
-                tolerance = max(6.0, 0.4 * server_dist_m)
-                if abs(server_dist_m - client_dist_m) > tolerance:
-                    p.shot = 0
-                    await s.send(p, {
-                        "type": "hit_rejected",
-                        "reason": "distance_mismatch",
-                        "shot_seq": m.get("shot_seq"),
-                        "server_dist_m": round(server_dist_m, 1),
-                        "client_distance_m": round(client_dist_m, 1),
-                    })
-                    return
+            tolerance = max(6.0, 0.4 * server_dist_m)
+            if abs(server_dist_m - client_dist_m) > tolerance:
+                p.shot = 0
+                await s.send(p, {
+                    "type": "hit_rejected",
+                    "reason": "distance_mismatch",
+                    "shot_seq": m.get("shot_seq"),
+                    "server_dist_m": round(server_dist_m, 1),
+                    "client_distance_m": round(client_dist_m, 1),
+                })
+                return
             dist_m = max(1.0, min(100.0, server_dist_m))
         else:
             dist_m = client_dist_m
@@ -1204,7 +1111,6 @@ class Room:
             "hp_after": hp_after,
             "target_hp": hp_after,
             "target_alive": t.alive,
-            "hybrid_verified": bool(s.mode == "bomb" and person_in_reticle and shooter_has_gps and target_has_gps),
         }
         await asyncio.gather(*(s.send(pl, hit_event) for pl in s.online()))
         if not t.is_bot:

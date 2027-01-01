@@ -5,7 +5,6 @@ import ArmoryModal from "./ArmoryModal";
 import { ArmoryState } from "../armory";
 import { startCamera, stopCamera, wake, unwake } from "../camera";
 import { sfx } from "../audio";
-import { detectPersonInReticle, warmupPersonDetector } from "../vision/personDetector";
 import L from "leaflet";
 import { latLngToEnu, PUDHERI_BOMB_MAP, smoothPose } from "../data/bombMaps";
 import { DEFAULT_LAYOUT, loadSettings, saveSettings } from "../settings";
@@ -321,15 +320,8 @@ export default function ArenaCanvas(props: Props) {
     stale: true,
     lastOk: 0,
   });
-  const gpsStatusRef = useRef(gpsStatus);
-  gpsStatusRef.current = gpsStatus;
   useEffect(() => { fx.current.ammo = props.me.ammo; }, [props.me]);
   useEffect(() => { saveSettings(settings); }, [settings]);
-
-  // Warm up on-device person detector once in Bomb Mode without blocking UI.
-  useEffect(() => {
-    if (props.state.mode === "bomb") warmupPersonDetector();
-  }, [props.state.mode]);
 
   // Real-time high-accuracy GPS watchPosition stream (rejects coarse >35m fixes, marks stale after 10s).
   useEffect(() => {
@@ -1215,55 +1207,20 @@ export default function ArenaCanvas(props: Props) {
       }
 
       const shotSeq = ++shotSeqRef.current;
-      const personDet = state.mode === "bomb" ? detectPersonInReticle(video.current) : null;
-      const rawYaw = Math.round(props.aim.current.yaw * 10) / 10;
-      const headingDeg = ((rawYaw % 360) + 360) % 360;
-      const shotTs = Date.now();
-      const hybridMeta = {
-        weapon: wep,
-        heading_deg: headingDeg,
-        lat: playerGeo.current?.lat ?? null,
-        lng: playerGeo.current?.lng ?? null,
-        accuracy_m: gpsStatusRef.current.acc,
-        ts: shotTs,
-        ...(personDet
-          ? {
-              person_in_reticle: personDet.person_in_reticle,
-              person_confidence: personDet.confidence,
-              person_bbox: personDet.bbox,
-              person_source: personDet.source,
-            }
-          : {}),
-      };
-
       if (bestTarget) {
         send({
           type: "fire_hit",
           shooter_id: me.id,
           target_id: bestTarget.id,
+          weapon: wep,
           zone: bestZone,
           client_distance_m: bestDistM,
           shooter_pose: {
             lat: playerGeo.current?.lat ?? null,
             lng: playerGeo.current?.lng ?? null,
-            yaw: rawYaw,
+            yaw: Math.round(props.aim.current.yaw * 10) / 10,
           },
           shot_seq: shotSeq,
-          ...hybridMeta,
-        });
-      } else if (state.mode === "bomb" && personDet?.person_in_reticle) {
-        // Hybrid Bomb Mode shot: person detected at reticle — let server match enemy by GPS + bearing cone.
-        send({
-          type: "fire_hit",
-          shooter_id: me.id,
-          zone: "body",
-          shooter_pose: {
-            lat: playerGeo.current?.lat ?? null,
-            lng: playerGeo.current?.lng ?? null,
-            yaw: rawYaw,
-          },
-          shot_seq: shotSeq,
-          ...hybridMeta,
         });
       } else {
         // Missed shot (empty wall/sky/ground): consume ammo & cooldown without any target_id.
