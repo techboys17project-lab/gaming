@@ -5,6 +5,7 @@ import ArmoryModal from "./ArmoryModal";
 import { ArmoryState } from "../armory";
 import { startCamera, stopCamera, wake, unwake } from "../camera";
 import { sfx } from "../audio";
+import { detectPersonInReticle, warmupPersonDetector } from "../vision/personDetector";
 import L from "leaflet";
 import { latLngToEnu, PUDHERI_BOMB_MAP, smoothPose } from "../data/bombMaps";
 import { DEFAULT_LAYOUT, loadSettings, saveSettings } from "../settings";
@@ -164,6 +165,9 @@ export default function ArenaCanvas(props: Props) {
   const [spectateId, setSpectateId] = useState<string>("");
   const [reticleZone, setReticleZone] = useState<HitZone>("body");
   const [playerYaw, setPlayerYaw] = useState(0);
+  const [bombVisible, setBombVisible] = useState(false);
+  const bombVisibleRef = useRef(false);
+  const lastVisPush = useRef(0);
   const [friendlyMsg, setFriendlyMsg] = useState<string | null>(null);
   const lastYawPush = useRef(0);
   const lastPoseSend = useRef(0);
@@ -317,8 +321,15 @@ export default function ArenaCanvas(props: Props) {
     stale: true,
     lastOk: 0,
   });
+  const gpsStatusRef = useRef(gpsStatus);
+  gpsStatusRef.current = gpsStatus;
   useEffect(() => { fx.current.ammo = props.me.ammo; }, [props.me]);
   useEffect(() => { saveSettings(settings); }, [settings]);
+
+  // Warm up on-device person detector once in Bomb Mode without blocking UI.
+  useEffect(() => {
+    if (props.state.mode === "bomb") warmupPersonDetector();
+  }, [props.state.mode]);
 
   // Real-time high-accuracy GPS watchPosition stream (rejects coarse >35m fixes, marks stale after 10s).
   useEffect(() => {
@@ -711,10 +722,27 @@ export default function ArenaCanvas(props: Props) {
         g.fillText(near.dy < 0 ? `◀ ${near.label}` : `${near.label} ▶`, near.dy < 0 ? 72 : w - 72, cy);
       }
 
-      // Periodically update local reticle zone indicator (projected hitbox first, vision fallback).
+      // Periodically update local reticle zone indicator & Rescuer bomb visibility sightline check.
       if (now - lastYawPush.current > 90) {
         lastYawPush.current = now;
         setPlayerYaw(a.yaw);
+      }
+      if (state.mode === "bomb" && state.bomb_state?.bomb_status === "planted") {
+        const bsVis = state.bomb_state;
+        const sdy = Math.abs(wrap(bsVis.site_yaw - a.yaw));
+        const sdp = Math.abs(bsVis.site_pitch - a.pitch);
+        const vis = sdy <= 32 && sdp <= 28;
+        if (vis !== bombVisibleRef.current) {
+          bombVisibleRef.current = vis;
+          setBombVisible(vis);
+        }
+        if (me.team === "rescuers" && now - lastVisPush.current > 450) {
+          lastVisPush.current = now;
+          live.current.send({ type: "pose_update", bomb_visible: vis, heading_deg: Math.round(a.yaw * 10) / 10, ts: Date.now() });
+        }
+      } else if (bombVisibleRef.current) {
+        bombVisibleRef.current = false;
+        setBombVisible(false);
       }
       if ((state.mode === "bomb" || state.mode === "arena" || state.mode === "pvp") && me.alive !== false && me.hp > 0 && now - lastPoseSend.current > 400) {
         lastPoseSend.current = now;
@@ -1187,20 +1215,55 @@ export default function ArenaCanvas(props: Props) {
       }
 
       const shotSeq = ++shotSeqRef.current;
+      const personDet = state.mode === "bomb" ? detectPersonInReticle(video.current) : null;
+      const rawYaw = Math.round(props.aim.current.yaw * 10) / 10;
+      const headingDeg = ((rawYaw % 360) + 360) % 360;
+      const shotTs = Date.now();
+      const hybridMeta = {
+        weapon: wep,
+        heading_deg: headingDeg,
+        lat: playerGeo.current?.lat ?? null,
+        lng: playerGeo.current?.lng ?? null,
+        accuracy_m: gpsStatusRef.current.acc,
+        ts: shotTs,
+        ...(personDet
+          ? {
+              person_in_reticle: personDet.person_in_reticle,
+              person_confidence: personDet.confidence,
+              person_bbox: personDet.bbox,
+              person_source: personDet.source,
+            }
+          : {}),
+      };
+
       if (bestTarget) {
         send({
           type: "fire_hit",
           shooter_id: me.id,
           target_id: bestTarget.id,
-          weapon: wep,
           zone: bestZone,
           client_distance_m: bestDistM,
           shooter_pose: {
             lat: playerGeo.current?.lat ?? null,
             lng: playerGeo.current?.lng ?? null,
-            yaw: Math.round(props.aim.current.yaw * 10) / 10,
+            yaw: rawYaw,
           },
           shot_seq: shotSeq,
+          ...hybridMeta,
+        });
+      } else if (state.mode === "bomb" && personDet?.person_in_reticle) {
+        // Hybrid Bomb Mode shot: person detected at reticle — let server match enemy by GPS + bearing cone.
+        send({
+          type: "fire_hit",
+          shooter_id: me.id,
+          zone: "body",
+          shooter_pose: {
+            lat: playerGeo.current?.lat ?? null,
+            lng: playerGeo.current?.lng ?? null,
+            yaw: rawYaw,
+          },
+          shot_seq: shotSeq,
+          ...hybridMeta,
         });
       } else {
         // Missed shot (empty wall/sky/ground): consume ammo & cooldown without any target_id.
@@ -1295,26 +1358,38 @@ export default function ArenaCanvas(props: Props) {
   const bombSpots = props.state.mode === "bomb" ? props.state.bomb_state?.spots ?? [] : [];
   let insideSpot: "A" | "B" | "C" | null = null;
   let nearestSpotDist: number | null = null;
+  let distToA: number | null = null;
+  let distToB: number | null = null;
   const selfLL = playerGeo.current ? L.latLng(playerGeo.current.lat, playerGeo.current.lng) : null;
   for (const sp of bombSpots) {
     const dist =
       selfLL && typeof sp.lat === "number" && typeof sp.lng === "number"
         ? selfLL.distanceTo(L.latLng(sp.lat, sp.lng))
         : Math.hypot(playerPos.current.x - sp.x, playerPos.current.y - sp.y);
+    if (sp.id === "A") distToA = dist;
+    if (sp.id === "B") distToB = dist;
     if (nearestSpotDist === null || dist < nearestSpotDist) nearestSpotDist = dist;
-    if (dist <= sp.radius_m) insideSpot = sp.id;
+    const rad = sp.radius_m || props.state.bomb_state?.spot_radius_m || 1.0;
+    if (dist <= rad) insideSpot = sp.id;
   }
 
   const isInsideBombSpot = () => {
     const spots = live.current.state.mode === "bomb" ? live.current.state.bomb_state?.spots ?? [] : [];
+    const fallbackRad = live.current.state.bomb_state?.spot_radius_m || 1.0;
     const curLL = playerGeo.current ? L.latLng(playerGeo.current.lat, playerGeo.current.lng) : null;
     return spots.some(sp => {
       const dist =
         curLL && typeof sp.lat === "number" && typeof sp.lng === "number"
           ? curLL.distanceTo(L.latLng(sp.lat, sp.lng))
           : Math.hypot(playerPos.current.x - sp.x, playerPos.current.y - sp.y);
-      return dist <= sp.radius_m;
+      return dist <= (sp.radius_m || fallbackRad);
     });
+  };
+
+  const isGroundPlantValid = () => {
+    // Ground-snap validator: reject sky/air hits or overhead tilts; require downward/ground-plane camera normal.
+    const pitch = live.current.aim.current.pitch;
+    return Number.isFinite(pitch) && pitch <= -6;
   };
 
   const handleBombPlant = (active: boolean) => {
@@ -1331,15 +1406,25 @@ export default function ArenaCanvas(props: Props) {
       bs?.carrier_id === me.id &&
       me.alive !== false &&
       me.hp > 0 &&
-      isInsideBombSpot();
+      isInsideBombSpot() &&
+      isGroundPlantValid();
     if (!ok) {
       cancelPlantHold();
+      if (!isGroundPlantValid()) {
+        showFriendlyWarning("AIM AT GROUND TO PLANT");
+      }
       return;
     }
     if (plantHoldStart.current !== null) return;
     plantHoldStart.current = performance.now();
     setPlantHoldProgress(0);
-    live.current.send({ type: "bomb_plant_start", active: true, x: playerPos.current.x, y: playerPos.current.y });
+    live.current.send({
+      type: "bomb_plant_start",
+      active: true,
+      x: playerPos.current.x,
+      y: playerPos.current.y,
+      ...(playerGeo.current ? { lat: playerGeo.current.lat, lng: playerGeo.current.lng } : {}),
+    });
     const step = () => {
       if (plantHoldStart.current === null) return;
       const curBs = live.current.state.bomb_state;
@@ -1431,6 +1516,9 @@ export default function ArenaCanvas(props: Props) {
         spectateCount={livingTeammates.length}
         insideSpot={insideSpot}
         nearestSpotDist={nearestSpotDist}
+        distToA={distToA}
+        distToB={distToB}
+        bombVisible={bombVisible}
         lastHitSummary={lastHitSummary}
         friendlyMsg={friendlyMsg}
         settings={settings}
@@ -1441,7 +1529,20 @@ export default function ArenaCanvas(props: Props) {
         onToggleNightVision={() => setNightVision(v => !v)}
         onOpenArmory={() => { setAds(false); stopAutoFire(); setArmoryOpen(true); }}
         onBombPlant={active => handleBombPlant(active)}
-        onBombDefuse={active => props.send({ type: "bomb_defuse", active })}
+        onBombDefuse={active => {
+          if (active && !bombVisibleRef.current) {
+            showFriendlyWarning("LOOK AT BOMB TO DEFUSE");
+            return;
+          }
+          props.send({
+            type: "bomb_defuse",
+            active,
+            bomb_visible: bombVisibleRef.current,
+            x: playerPos.current.x,
+            y: playerPos.current.y,
+            ...(playerGeo.current ? { lat: playerGeo.current.lat, lng: playerGeo.current.lng } : {}),
+          });
+        }}
         onPlayerReady={ready => props.send({ type: "player_ready", ready })}
         onStartRealMatch={(force = false) => props.send({ type: "start_bomb_match", ...(force ? { force_start_override: true } : {}) })}
         onRetryStaging={() => props.send({ type: "retry_staging" })}

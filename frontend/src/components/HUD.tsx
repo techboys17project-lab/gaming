@@ -28,6 +28,9 @@ interface Props {
   spectateCount: number;
   insideSpot: "A" | "B" | "C" | null;
   nearestSpotDist: number | null;
+  distToA?: number | null;
+  distToB?: number | null;
+  bombVisible?: boolean;
   lastHitSummary: string | null;
   friendlyMsg: string | null;
   settings: HudSettings;
@@ -508,19 +511,31 @@ export default function HUD(p: Props) {
         </div>
       )}
 
-      {/* Bomb Mode: Carrier outside A/B prompt using live WGS84 distanceTo */}
+      {/* Bomb Mode: Carrier outside 1.0m A/B prompt using live WGS84 distanceTo */}
       {!editing && isCarrier && bs?.phase === "live" && !p.insideSpot && (
         <div
           className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-xs font-bold tracking-wide text-amber-200 [text-shadow:0_2px_8px_rgba(0,0,0,0.9)]"
           style={{ bottom: "max(8rem, calc(env(safe-area-inset-bottom) + 7rem))" }}
         >
-          Move to A/B to plant{p.nearestSpotDist !== null ? ` • ${Math.ceil(p.nearestSpotDist)}m` : ""}
+          Move to A/B to plant (≤1.0m) • A: {typeof p.distToA === "number" ? `${p.distToA.toFixed(1)}m` : "--"} • B: {typeof p.distToB === "number" ? `${p.distToB.toFixed(1)}m` : "--"}
+          {typeof (p.gpsStatus?.acc ?? me.accuracy_m) === "number" ? ` • ±${Math.round((p.gpsStatus?.acc ?? me.accuracy_m) as number)}m` : ""}
+        </div>
+      )}
+
+      {/* Rescuer visual confirmation prompt when planted bomb is out of view */}
+      {!editing && canDefuse && !p.bombVisible && (
+        <div
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-xs font-black uppercase tracking-[0.18em] text-rose-300 [text-shadow:0_2px_8px_rgba(0,0,0,0.92)]"
+          style={{ bottom: "max(11rem, calc(env(safe-area-inset-bottom) + 10rem))" }}
+        >
+          LOOK AT BOMB TO DEFUSE
         </div>
       )}
 
       {/* Bomb Mode: Single thumb-friendly PLANT / DEFUSE hold button (hidden when holdingBomb since circular right-side PLANT replaces FIRE) */}
       {!editing && ((!holdingBomb && canPlant) || canDefuse) && bs && (
         <button
+          disabled={canDefuse && !p.bombVisible}
           style={{ bottom: "max(7rem, calc(env(safe-area-inset-bottom) + 6rem))" }}
           onPointerDown={e => {
             e.preventDefault();

@@ -16,8 +16,8 @@ function parseBombState(raw: any): BombState | undefined {
           x: Number(sp.x) || 0,
           y: Number(sp.y) || 0,
           z: typeof sp.z === "number" ? sp.z : Number(sp.y) || 0,
-          radius_m: Number(sp.radius_m) || Number(sp.radius) || 5,
-          radius: Number(sp.radius) || Number(sp.radius_m) || 5,
+          radius_m: Number(sp.radius_m) || Number(sp.radius) || 1.0,
+          radius: Number(sp.radius) || Number(sp.radius_m) || 1.0,
           ...(typeof sp.on_road === "boolean" ? { on_road: sp.on_road } : {}),
         }))
     : [];
@@ -65,8 +65,10 @@ function parseBombState(raw: any): BombState | undefined {
     last_winner,
     site_yaw: Number(raw.site_yaw) || 0,
     site_pitch: Number(raw.site_pitch) || 0,
-    radius_meters: Number(raw.radius_meters) || 30,
-    scan_lock_radius_m: Number(raw.scan_lock_radius_m) || 55,
+    map_radius_m: Number(raw.map_radius_m) || Number(raw.preload_radius_m) || 150,
+    spot_radius_m: Number(raw.spot_radius_m) || 1.0,
+    radius_meters: Number(raw.map_radius_m) || Number(raw.radius_meters) || 150,
+    scan_lock_radius_m: Number(raw.scan_lock_radius_m) || Number(raw.map_radius_m) || 150,
     preload_radius_m: Number(raw.preload_radius_m) || 150,
     override_anchor: Boolean(raw.override_anchor),
     ...(anchor ? { anchor } : {}),

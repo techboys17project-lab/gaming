@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
-import L from "leaflet";
-import "leaflet/dist/leaflet.css";
+import * as maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
 import { PUDHERI_BOMB_MAP } from "../data/bombMaps";
 import { BombState, Player, Team } from "../types";
 
@@ -16,43 +16,74 @@ interface Props {
   spectateTarget: Player | null;
 }
 
-const DEFAULT_ANCHOR: [number, number] = [13.0846, 79.6283];
+const DEFAULT_ANCHOR: { lat: number; lng: number } = { lat: 13.0846, lng: 79.6283 };
+const DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/dark";
 
-function playerDotIcon(color: string, headingDeg: number, isSelf: boolean) {
-  const size = isSelf ? 24 : 18;
-  const half = size / 2;
-  return L.divIcon({
-    className: "live-bomb-marker",
-    iconSize: [size, size],
-    iconAnchor: [half, half],
-    html: `<div style="position:relative;width:${size}px;height:${size}px;transform:rotate(${headingDeg}deg);">
-      <div style="position:absolute;left:50%;top:50%;width:0;height:0;border-left:${isSelf ? 6 : 4}px solid transparent;border-right:${isSelf ? 6 : 4}px solid transparent;border-bottom:${isSelf ? 12 : 9}px solid ${color}66;transform:translate(-50%,-100%);"></div>
-      <div style="position:absolute;left:50%;top:50%;width:${isSelf ? 9 : 7}px;height:${isSelf ? 9 : 7}px;border-radius:9999px;background:${color};border:1.5px solid #020617;transform:translate(-50%,-50%);box-shadow:0 0 8px ${color};"></div>
-    </div>`,
-  });
+function haversineM(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000;
+  const p1 = (lat1 * Math.PI) / 180;
+  const p2 = (lat2 * Math.PI) / 180;
+  const dp = ((lat2 - lat1) * Math.PI) / 180;
+  const dl = ((lng2 - lng1) * Math.PI) / 180;
+  const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 
-function sitePinIcon(label: string, armed: boolean) {
-  const bg = armed ? "rgba(244,63,94,0.9)" : "rgba(2,6,23,0.88)";
+function circlePolygon(lat: number, lng: number, radiusM: number, steps = 48): GeoJSON.Feature<GeoJSON.Polygon> {
+  const coords: [number, number][] = [];
+  const cosLat = Math.max(0.01, Math.cos((lat * Math.PI) / 180));
+  for (let i = 0; i <= steps; i++) {
+    const theta = (i / steps) * Math.PI * 2;
+    const dLat = (Math.sin(theta) * radiusM) / 111320;
+    const dLng = (Math.cos(theta) * radiusM) / (111320 * cosLat);
+    coords.push([lng + dLng, lat + dLat]);
+  }
+  return {
+    type: "Feature",
+    properties: {},
+    geometry: { type: "Polygon", coordinates: [coords] },
+  };
+}
+
+function createPlayerEl(color: string, headingDeg: number, isSelf: boolean): HTMLDivElement {
+  const size = isSelf ? 24 : 18;
+  const el = document.createElement("div");
+  el.className = "live-bomb-marker";
+  el.style.width = `${size}px`;
+  el.style.height = `${size}px`;
+  el.innerHTML = `<div style="position:relative;width:${size}px;height:${size}px;transform:rotate(${headingDeg}deg);">
+    <div style="position:absolute;left:50%;top:50%;width:0;height:0;border-left:${isSelf ? 6 : 4}px solid transparent;border-right:${isSelf ? 6 : 4}px solid transparent;border-bottom:${isSelf ? 12 : 9}px solid ${color}66;transform:translate(-50%,-100%);"></div>
+    <div style="position:absolute;left:50%;top:50%;width:${isSelf ? 9 : 7}px;height:${isSelf ? 9 : 7}px;border-radius:9999px;background:${color};border:1.5px solid #020617;transform:translate(-50%,-50%);box-shadow:0 0 8px ${color};"></div>
+  </div>`;
+  return el;
+}
+
+function createSiteEl(label: string, armed: boolean): HTMLDivElement {
+  const bg = armed ? "rgba(244,63,94,0.92)" : "rgba(2,6,23,0.86)";
   const border = armed ? "#f43f5e" : "#fbbf24";
   const content = armed
     ? `<img src="/assets/bomb.png" alt="${label}" style="width:12px;height:12px;object-fit:contain;" />`
-    : `<span style="color:#fff;font:900 9px system-ui;">${label}</span>`;
-  return L.divIcon({
-    className: "live-bomb-marker",
-    iconSize: [18, 18],
-    iconAnchor: [9, 9],
-    html: `<div style="width:18px;height:18px;border-radius:9999px;background:${bg};border:1.5px solid ${border};display:grid;place-items:center;box-shadow:0 0 8px ${border}88;">${content}</div>`,
-  });
+    : `<span style="color:#fff;font:900 8.5px system-ui;line-height:1;">${label}</span>`;
+  const el = document.createElement("div");
+  el.className = "live-bomb-marker";
+  el.style.width = "24px";
+  el.style.height = "24px";
+  el.innerHTML = `<div style="position:relative;width:24px;height:24px;display:grid;place-items:center;">
+    <div style="position:absolute;inset:0;border:1px dashed ${border};border-radius:9999px;opacity:.92;"></div>
+    <div style="position:absolute;left:50%;top:0;width:1px;height:4px;background:${border};transform:translateX(-50%);"></div>
+    <div style="position:absolute;left:50%;bottom:0;width:1px;height:4px;background:${border};transform:translateX(-50%);"></div>
+    <div style="position:absolute;top:50%;left:0;height:1px;width:4px;background:${border};transform:translateY(-50%);"></div>
+    <div style="position:absolute;top:50%;right:0;height:1px;width:4px;background:${border};transform:translateY(-50%);"></div>
+    <div style="width:14px;height:14px;border-radius:9999px;background:${bg};border:1.5px solid ${border};display:grid;place-items:center;box-shadow:0 0 8px ${border}88;">${content}</div>
+  </div>`;
+  return el;
 }
 
-function spawnIcon(label: string, color: string) {
-  return L.divIcon({
-    className: "live-bomb-marker",
-    iconSize: [28, 14],
-    iconAnchor: [14, 7],
-    html: `<div style="font:900 7px system-ui;color:${color};background:rgba(2,6,23,0.82);border:1px solid ${color};border-radius:4px;padding:1px 3px;text-align:center;letter-spacing:.06em;">${label}</div>`,
-  });
+function createSpawnEl(label: string, color: string): HTMLDivElement {
+  const el = document.createElement("div");
+  el.className = "live-bomb-marker";
+  el.innerHTML = `<div style="font:900 7px system-ui;color:${color};background:rgba(2,6,23,0.84);border:1px solid ${color};border-radius:4px;padding:1px 3px;text-align:center;letter-spacing:.06em;">${label}</div>`;
+  return el;
 }
 
 export default function LiveBombMap({
@@ -67,113 +98,164 @@ export default function LiveBombMap({
   spectateTarget,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<L.Map | null>(null);
-  const ringsRef = useRef<L.LayerGroup | null>(null);
-  const sitesRef = useRef<L.LayerGroup | null>(null);
-  const playerMarkersRef = useRef<Record<string, L.Marker>>({});
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const readyRef = useRef(false);
+  const siteMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const playerMarkersRef = useRef<Record<string, { marker: maplibregl.Marker; el: HTMLDivElement }>>({});
 
-  const anchorLat = bs.anchor?.lat ?? DEFAULT_ANCHOR[0];
-  const anchorLng = bs.anchor?.lng ?? DEFAULT_ANCHOR[1];
-  const radiusM = bs.radius_meters || 30;
-  const scanLockM = bs.scan_lock_radius_m || 55;
-  const preloadM = bs.preload_radius_m || 150;
+  const anchorLat = bs.anchor?.lat ?? DEFAULT_ANCHOR.lat;
+  const anchorLng = bs.anchor?.lng ?? DEFAULT_ANCHOR.lng;
+  const mapRadiusM = bs.map_radius_m || bs.preload_radius_m || 150;
+  const spotRadiusM = bs.spot_radius_m || 1.0;
 
   const isWeakGps = Boolean(gpsStatus?.weak || (typeof me.accuracy_m === "number" && me.accuracy_m > 35));
   const isStaleGps = Boolean(gpsStatus?.stale || me.gps_stale);
   const accDisplay = gpsStatus?.acc ?? me.accuracy_m ?? null;
-  const distDisplay =
-    playerGeo && Number.isFinite(playerGeo.lat) && Number.isFinite(playerGeo.lng)
-      ? Math.round(L.latLng(playerGeo.lat, playerGeo.lng).distanceTo(L.latLng(anchorLat, anchorLng)))
-      : typeof me.distance_to_anchor_m === "number"
-        ? Math.round(me.distance_to_anchor_m)
-        : null;
-  const outOfPlayZone = !isWeakGps && !isStaleGps && distDisplay !== null && distDisplay > radiusM;
+  const activeSites = bs.spots.length ? bs.spots : PUDHERI_BOMB_MAP.sites;
+  const siteA = activeSites.find(s => s.id === "A");
+  const siteB = activeSites.find(s => s.id === "B");
+  const distToA =
+    playerGeo && siteA && typeof siteA.lat === "number" && typeof siteA.lng === "number"
+      ? haversineM(playerGeo.lat, playerGeo.lng, siteA.lat, siteA.lng)
+      : null;
+  const distToB =
+    playerGeo && siteB && typeof siteB.lat === "number" && typeof siteB.lng === "number"
+      ? haversineM(playerGeo.lat, playerGeo.lng, siteB.lat, siteB.lng)
+      : null;
+  const distDisplay = playerGeo
+    ? Math.round(haversineM(playerGeo.lat, playerGeo.lng, anchorLat, anchorLng))
+    : typeof me.distance_to_anchor_m === "number"
+      ? Math.round(me.distance_to_anchor_m)
+      : null;
+  const outOfPlayZone = !isWeakGps && !isStaleGps && distDisplay !== null && distDisplay > mapRadiusM;
 
-  // Initialize Leaflet map once centered on authoritative anchor [13.0846, 79.6283].
+  // Initialize MapLibre GL JS once centered on [79.6283, 13.0846] (Periyapalaiyathu Amman).
   useEffect(() => {
     const el = containerRef.current;
     if (!el || mapRef.current) return;
 
-    const map = L.map(el, {
-      center: [anchorLat, anchorLng],
-      zoom: 18,
-      minZoom: 15,
-      maxZoom: 20,
-      zoomControl: false,
+    const map = new maplibregl.Map({
+      container: el,
+      style: DARK_STYLE_URL,
+      center: [anchorLng, anchorLat],
+      zoom: 17.5,
+      minZoom: 14,
+      maxZoom: 21,
       attributionControl: false,
-      dragging: true,
-      scrollWheelZoom: false,
-      doubleClickZoom: false,
-      boxZoom: false,
-      keyboard: false,
+      pitchWithRotate: false,
+      dragRotate: false,
     });
 
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 20,
-      maxNativeZoom: 19,
-      crossOrigin: true,
-    }).addTo(map);
+    map.on("load", () => {
+      readyRef.current = true;
+      map.addSource("bomb-zones", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+      map.addLayer({
+        id: "bomb-zones-fill",
+        type: "fill",
+        source: "bomb-zones",
+        paint: {
+          "fill-color": ["get", "color"],
+          "fill-opacity": ["get", "fillOpacity"],
+        },
+      });
+      map.addLayer({
+        id: "bomb-zones-line",
+        type: "line",
+        source: "bomb-zones",
+        paint: {
+          "line-color": ["get", "color"],
+          "line-width": ["get", "weight"],
+        },
+      });
+    });
 
-    ringsRef.current = L.layerGroup().addTo(map);
-    sitesRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
-
     return () => {
+      readyRef.current = false;
+      siteMarkersRef.current.forEach(m => m.remove());
+      siteMarkersRef.current = [];
+      Object.values(playerMarkersRef.current).forEach(entry => entry.marker.remove());
+      playerMarkersRef.current = {};
       map.remove();
       mapRef.current = null;
-      ringsRef.current = null;
-      sitesRef.current = null;
-      playerMarkersRef.current = {};
     };
   }, []);
 
-  // Draw/update 30m, 55m, 150m L.circle rings + A/B sites + Attacker/Rescuer spawns.
+  // Update 150m outer boundary, 1.0m Site A/B rings, and Attacker/Rescuer spawn zones.
   useEffect(() => {
     const map = mapRef.current;
-    const rings = ringsRef.current;
-    const sitesGroup = sitesRef.current;
-    if (!map || !rings || !sitesGroup) return;
+    if (!map) return;
 
-    rings.clearLayers();
-    sitesGroup.clearLayers();
+    const syncZones = () => {
+      const src = map.getSource("bomb-zones") as maplibregl.GeoJSONSource | undefined;
+      const features: GeoJSON.Feature<GeoJSON.Polygon>[] = [];
+      const outerColor = outOfPlayZone ? "#f43f5e" : "#38bdf8";
+      features.push({
+        ...circlePolygon(anchorLat, anchorLng, mapRadiusM, 64),
+        properties: { color: outerColor, weight: 1.5, fillOpacity: 0.05 },
+      });
 
-    const center: L.LatLngExpression = [anchorLat, anchorLng];
-    L.circle(center, { radius: preloadM, color: "#94a3b8", weight: 1, dashArray: "3 3", fillOpacity: 0.03 }).addTo(rings);
-    L.circle(center, { radius: scanLockM, color: "#38bdf8", weight: 1.2, fillOpacity: 0.06 }).addTo(rings);
-    L.circle(center, {
-      radius: radiusM,
-      color: outOfPlayZone ? "#f43f5e" : "#fbbf24",
-      weight: 1.6,
-      fillColor: outOfPlayZone ? "#f43f5e" : "#fbbf24",
-      fillOpacity: 0.09,
-    }).addTo(rings);
+      const sitesList = bs.spots.length ? bs.spots : PUDHERI_BOMB_MAP.sites;
+      for (const sp of sitesList) {
+        if (typeof sp.lat !== "number" || typeof sp.lng !== "number") continue;
+        const armed = bs.bomb_status === "planted" && bs.planted_spot === sp.id;
+        features.push({
+          ...circlePolygon(sp.lat, sp.lng, sp.radius_m || spotRadiusM, 24),
+          properties: { color: armed ? "#f43f5e" : "#fbbf24", weight: 2, fillOpacity: armed ? 0.35 : 0.25 },
+        });
+      }
 
-    const activeSites = bs.spots.length ? bs.spots : PUDHERI_BOMB_MAP.sites;
-    for (const sp of activeSites) {
-      if (typeof sp.lat !== "number" || typeof sp.lng !== "number") continue;
-      const armed = bs.bomb_status === "planted" && bs.planted_spot === sp.id;
-      L.marker([sp.lat, sp.lng], { icon: sitePinIcon(sp.id, armed), interactive: false }).addTo(sitesGroup);
-    }
+      const atk = bs.attacker_spawn ?? PUDHERI_BOMB_MAP.spawns.attackers;
+      const rsc = bs.rescuer_spawn ?? PUDHERI_BOMB_MAP.spawns.rescuers;
+      features.push({
+        ...circlePolygon(atk.lat, atk.lng, bs.spawn_radius_m || 10, 32),
+        properties: { color: "#f43f5e", weight: 1.2, fillOpacity: 0.14 },
+      });
+      features.push({
+        ...circlePolygon(rsc.lat, rsc.lng, bs.spawn_radius_m || 10, 32),
+        properties: { color: "#22d3ee", weight: 1.2, fillOpacity: 0.14 },
+      });
+      src?.setData({ type: "FeatureCollection", features });
 
-    const atk = bs.attacker_spawn ?? PUDHERI_BOMB_MAP.spawns.attackers;
-    const rsc = bs.rescuer_spawn ?? PUDHERI_BOMB_MAP.spawns.rescuers;
-    L.circle([atk.lat, atk.lng], { radius: bs.spawn_radius_m || 10, color: "#f43f5e", weight: 1.1, fillOpacity: 0.14 }).addTo(rings);
-    L.marker([atk.lat, atk.lng], { icon: spawnIcon("ATK", "#f43f5e"), interactive: false }).addTo(sitesGroup);
-    L.circle([rsc.lat, rsc.lng], { radius: bs.spawn_radius_m || 10, color: "#22d3ee", weight: 1.1, fillOpacity: 0.14 }).addTo(rings);
-    L.marker([rsc.lat, rsc.lng], { icon: spawnIcon("RSC", "#22d3ee"), interactive: false }).addTo(sitesGroup);
-  }, [anchorLat, anchorLng, radiusM, scanLockM, preloadM, bs.spots, bs.bomb_status, bs.planted_spot, bs.attacker_spawn, bs.rescuer_spawn, bs.spawn_radius_m, outOfPlayZone]);
+      siteMarkersRef.current.forEach(m => m.remove());
+      siteMarkersRef.current = [];
+      for (const sp of sitesList) {
+        if (typeof sp.lat !== "number" || typeof sp.lng !== "number") continue;
+        const armed = bs.bomb_status === "planted" && bs.planted_spot === sp.id;
+        siteMarkersRef.current.push(
+          new maplibregl.Marker({ element: createSiteEl(sp.id, armed), anchor: "center" })
+            .setLngLat([sp.lng, sp.lat])
+            .addTo(map)
+        );
+      }
+      siteMarkersRef.current.push(
+        new maplibregl.Marker({ element: createSpawnEl("ATK", "#f43f5e"), anchor: "center" })
+          .setLngLat([atk.lng, atk.lat])
+          .addTo(map)
+      );
+      siteMarkersRef.current.push(
+        new maplibregl.Marker({ element: createSpawnEl("RSC", "#22d3ee"), anchor: "center" })
+          .setLngLat([rsc.lng, rsc.lat])
+          .addTo(map)
+      );
+    };
 
-  // Smoothly update live player markers via setLatLng.
+    if (readyRef.current) syncZones();
+    else map.once("load", syncZones);
+  }, [anchorLat, anchorLng, mapRadiusM, spotRadiusM, bs.spots, bs.bomb_status, bs.planted_spot, bs.attacker_spawn, bs.rescuer_spawn, bs.spawn_radius_m, outOfPlayZone]);
+
+  // Update live player blips + heading cones smoothly.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     const seen = new Set<string>();
     const activePlayer = spectating && spectateTarget ? spectateTarget : me;
-    const selfLat =
-      !spectating && playerGeo ? playerGeo.lat : activePlayer.lat;
-    const selfLng =
-      !spectating && playerGeo ? playerGeo.lng : activePlayer.lng;
+    const selfLat = !spectating && playerGeo ? playerGeo.lat : activePlayer.lat;
+    const selfLng = !spectating && playerGeo ? playerGeo.lng : activePlayer.lng;
 
     const list: Array<{ id: string; lat: number; lng: number; color: string; heading: number; isSelf: boolean }> = [];
     if (typeof selfLat === "number" && typeof selfLng === "number" && Number.isFinite(selfLat) && Number.isFinite(selfLng)) {
@@ -195,18 +277,22 @@ export default function LiveBombMap({
     for (const item of list) {
       seen.add(item.id);
       const existing = playerMarkersRef.current[item.id];
-      const icon = playerDotIcon(item.color, item.heading, item.isSelf);
       if (existing) {
-        existing.setLatLng([item.lat, item.lng]);
-        existing.setIcon(icon);
+        existing.marker.setLngLat([item.lng, item.lat]);
+        const inner = existing.el.firstElementChild as HTMLElement | null;
+        if (inner) inner.style.transform = `rotate(${item.heading}deg)`;
       } else {
-        playerMarkersRef.current[item.id] = L.marker([item.lat, item.lng], { icon, interactive: false }).addTo(map);
+        const el = createPlayerEl(item.color, item.heading, item.isSelf);
+        const marker = new maplibregl.Marker({ element: el, anchor: "center" })
+          .setLngLat([item.lng, item.lat])
+          .addTo(map);
+        playerMarkersRef.current[item.id] = { marker, el };
       }
     }
 
     for (const id of Object.keys(playerMarkersRef.current)) {
       if (!seen.has(id)) {
-        map.removeLayer(playerMarkersRef.current[id]);
+        playerMarkersRef.current[id].marker.remove();
         delete playerMarkersRef.current[id];
       }
     }
@@ -214,7 +300,7 @@ export default function LiveBombMap({
 
   const recenterAnchor = (e: React.PointerEvent) => {
     e.stopPropagation();
-    mapRef.current?.setView([anchorLat, anchorLng], 18, { animate: true });
+    mapRef.current?.flyTo({ center: [anchorLng, anchorLat], zoom: 17.5, essential: true });
   };
 
   const size = 122;
@@ -232,7 +318,7 @@ export default function LiveBombMap({
         }`}
         style={{ width: size, height: size }}
       >
-        <div ref={containerRef} className="live-bomb-leaflet h-full w-full" />
+        <div ref={containerRef} className="h-full w-full" />
         <span className="pointer-events-none absolute left-1/2 top-1 z-[500] -translate-x-1/2 text-[7px] font-black text-slate-200 [text-shadow:0_1px_3px_#000]">
           N
         </span>
@@ -261,7 +347,7 @@ export default function LiveBombMap({
             ? `WEAK GPS ±${accDisplay !== null ? Math.round(accDisplay) : "?"}m`
             : isStaleGps
               ? "STALE GPS"
-              : `${distDisplay !== null ? `${distDisplay}m` : "--"} • ±${accDisplay !== null ? Math.round(accDisplay) : "?"}m`}
+              : `A:${distToA !== null ? `${distToA.toFixed(1)}m` : "--"} B:${distToB !== null ? `${distToB.toFixed(1)}m` : "--"} • ±${accDisplay !== null ? Math.round(accDisplay) : "?"}m`}
         </div>
       </div>
     </div>

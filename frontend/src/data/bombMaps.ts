@@ -165,8 +165,8 @@ export const PUDHERI_BOMB_MAP: BombMapPack = {
   locationLabel: "periyapalaiyathu amman, Pudheri (13.0846° N, 79.6283° E)",
   imageUrl: "/assets/pudheri-bomb-map.png",
   anchor: PUDHERI_ANCHOR,
-  radius_meters: 30,
-  scan_lock_radius_m: 55,
+  radius_meters: 150,
+  scan_lock_radius_m: 150,
   preload_radius_m: 150,
   sites: [
     {
@@ -176,7 +176,7 @@ export const PUDHERI_BOMB_MAP: BombMapPack = {
       lng: PUDHERI_ANCHOR.lng,
       x: 0,
       y: 0,
-      radius_m: 5.0,
+      radius_m: 1.0,
     },
     {
       id: "B",
@@ -185,7 +185,7 @@ export const PUDHERI_BOMB_MAP: BombMapPack = {
       lng: SITE_B_LL.lng,
       x: -24,
       y: -14,
-      radius_m: 5.0,
+      radius_m: 1.0,
     },
   ],
   spawns: {

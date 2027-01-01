@@ -46,6 +46,8 @@ export interface BombState {
   last_winner: Team | null;
   site_yaw: number;
   site_pitch: number;
+  map_radius_m?: number;
+  spot_radius_m?: number;
   radius_meters: number;
   scan_lock_radius_m?: number;
   preload_radius_m?: number;
